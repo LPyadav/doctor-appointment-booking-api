@@ -1,99 +1,276 @@
 # Doctor Appointment Booking API
 
-Laravel REST API assessment for doctor availability and patient appointments. The application includes a MySQL schema and Sanctum authentication for seeded doctor and patient accounts.
+A Laravel 13 JSON API for doctor availability, patient appointments, and queued booking confirmations. The local demo uses MySQL and seeded accounts that sign in through Laravel Sanctum.
+
+[Setup](#local-setup) · [API walkthrough](#api-walkthrough) · [Tests](#verification) · [Scaling](#performance-and-scaling)
 
 ## Local setup
 
-Requirements are PHP 8.3 or later, Composer 2.8 or later, and MySQL with PDO MySQL enabled. The default fast test suite also uses PDO SQLite.
+**Requirements**
 
-1. Create a local MySQL database named `doctor_appointment_booking` and grant a local database user access to it.
-2. Run `composer install`.
-3. Copy `.env.example` to `.env`. Set `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME` and `DB_PASSWORD` for your MySQL instance.
-4. Run `php artisan key:generate` and `php artisan migrate --seed`.
-5. Run `php artisan serve` and open `/up` to check that the application starts.
+PHP 8.3 or later on the 8.x series, PDO MySQL, Composer 2.8 or later, and MySQL 8.4. Enable PDO SQLite for the default test suite. The examples below use PowerShell 7.
 
-### Demo data
+### 1. Create the MySQL database
 
-The local seeder creates one doctor, two patients and four 60-minute slots from 09:00 to 13:00 UTC on the next calendar day. Reseeding preserves existing accounts and availability, including edited windows and previously removed slots.
+Run these commands as a MySQL administrator. Choose a local password and use it again in `.env`.
 
-| Account | Role |
+```sql
+CREATE DATABASE doctor_appointment_booking CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE USER 'appointment_app'@'127.0.0.1' IDENTIFIED BY 'replace-with-local-password';
+GRANT ALL PRIVILEGES ON doctor_appointment_booking.* TO 'appointment_app'@'127.0.0.1';
+```
+
+### 2. Install dependencies and configure the app
+
+```powershell
+git clone https://github.com/LPyadav/doctor-appointment-booking-api.git
+cd doctor-appointment-booking-api
+composer install
+Copy-Item .env.example .env
+```
+
+Set these values in `.env`. Match the host, port, and credentials to your MySQL instance. Keep `APP_ENV=local` to seed the demo accounts.
+
+```dotenv
+APP_ENV=local
+DB_CONNECTION=mysql
+DB_HOST=127.0.0.1
+DB_PORT=3306
+DB_DATABASE=doctor_appointment_booking
+DB_USERNAME=appointment_app
+DB_PASSWORD=replace-with-local-password
+QUEUE_CONNECTION=database
+MAIL_MAILER=log
+```
+
+### 3. Seed the demo and start the server
+
+```powershell
+php artisan key:generate
+php artisan migrate --seed
+php artisan serve --host=127.0.0.1 --port=8000
+```
+
+Open `http://127.0.0.1:8000/up` to check for `200 OK`. Leave the server running and use a second terminal in the project directory for the walkthrough.
+
+### Demo accounts
+
+The local password for all three accounts is `appointment-demo-password`.
+
+| Role | Email |
 | --- | --- |
-| `doctor@appointments.test` | Doctor |
-| `patient@appointments.test` | Patient |
-| `second.patient@appointments.test` | Patient |
+| Doctor | `doctor@appointments.test` |
+| Patient | `patient@appointments.test` |
+| Second patient | `second.patient@appointments.test` |
 
-The local demo password is `appointment-demo-password`.
+A fresh seed creates four one-hour slots for tomorrow, from **09:00 to 13:00 UTC**. Reseeding preserves existing accounts and edited availability.
 
-## Authentication
+## API walkthrough
 
-Send `email` and `password` as JSON to `POST /api/login`. The response returns `data.token`, `data.token_type`, and `data.expires_at`. Use the token in the `Authorization: Bearer <token>` header on protected requests.
+Run these steps in order in the same PowerShell session. The examples use a fresh demo database with at least two open slots.
 
-| Method and path | Success | Behavior |
+### 1. Sign in as the doctor and patient
+
+Use `POST /api/login` for both accounts. Keep the bearer tokens for the next requests. Tokens expire after 24 hours, and `GET /api/me` returns the doctor ID.
+
+```powershell
+$baseUrl = 'http://127.0.0.1:8000'
+$demoPassword = 'appointment-demo-password'
+$loginRequest = @{
+    Uri = "$baseUrl/api/login"
+    Method = 'Post'
+    ContentType = 'application/json'
+}
+
+$doctorBody = @{ email = 'doctor@appointments.test'; password = $demoPassword } | ConvertTo-Json
+$patientBody = @{ email = 'patient@appointments.test'; password = $demoPassword } | ConvertTo-Json
+$doctorLogin = Invoke-RestMethod @loginRequest -Body $doctorBody
+$patientLogin = Invoke-RestMethod @loginRequest -Body $patientBody
+
+$doctorHeaders = @{
+    Authorization = "Bearer $($doctorLogin.data.token)"
+    Accept = 'application/json'
+}
+$patientHeaders = @{
+    Authorization = "Bearer $($patientLogin.data.token)"
+    Accept = 'application/json'
+}
+$patientJson = @{
+    Headers = $patientHeaders
+    ContentType = 'application/json'
+}
+$doctorId = (Invoke-RestMethod "$baseUrl/api/me" -Headers $doctorHeaders).data.id
+```
+
+### 2. Publish a window and find two slots
+
+Save the demo window as the doctor. Saving the same window preserves the slot IDs. Then list the slots as the patient and keep the IDs of two available slots.
+
+```powershell
+$date = [DateTime]::UtcNow.AddDays(1).ToString('yyyy-MM-dd')
+$window = @{
+    start_time = '09:00'
+    end_time = '13:00'
+    slot_duration_minutes = 60
+} | ConvertTo-Json
+$availabilityRequest = @{
+    Uri = "$baseUrl/api/me/availability/dates/$date"
+    Method = 'Put'
+    Headers = $doctorHeaders
+    ContentType = 'application/json'
+    Body = $window
+}
+$availability = Invoke-RestMethod @availabilityRequest
+
+$slotsUrl = "$baseUrl/api/doctors/$doctorId/slots?date=$date"
+$slots = (Invoke-RestMethod $slotsUrl -Headers $patientHeaders).data
+$slots | Format-Table id, starts_at, ends_at -AutoSize
+$firstSlotId = $slots[0].id
+$nextSlotId = $slots[1].id
+```
+
+The API returns UTC timestamps. PowerShell may display them in your machine's time zone.
+
+### 3. Book the first slot
+
+The booking returns `201 Created`, an appointment ID, and a booking reference. Repeating the same request returns `409 Conflict` and keeps the first booking active.
+
+```powershell
+$bookingRequest = @{
+    Uri = "$baseUrl/api/appointments"
+    Method = 'Post'
+    Body = @{ doctor_slot_id = $firstSlotId } | ConvertTo-Json
+}
+$booking = Invoke-RestMethod @bookingRequest @patientJson -StatusCodeVariable bookingStatus
+$appointmentId = $booking.data.id
+$appointmentUrl = "$baseUrl/api/appointments/$appointmentId"
+$bookingRef = $booking.data.booking_reference
+"Booking HTTP $bookingStatus"
+$booking.data | Format-List id, booking_reference, doctor_slot_id, status
+
+$duplicate = Invoke-RestMethod @bookingRequest @patientJson -SkipHttpErrorCheck -StatusCodeVariable duplicateStatus
+"Repeat booking HTTP $duplicateStatus"
+$duplicate.message
+```
+
+### 4. Process the confirmation
+
+The successful booking queues one confirmation after the database commit. Run the worker once and look for the booking reference in the simulated email log.
+
+```powershell
+php artisan queue:work database --queue=default --once
+Select-String -Path storage/logs/laravel.log -Pattern $bookingRef -SimpleMatch | Select-Object -ExpandProperty Line
+```
+
+For continuous processing, run `php artisan queue:work database` and `php artisan schedule:work` in separate terminals. The scheduler retries pending queue handoffs every minute. For an immediate retry, run `php artisan booking:retry-confirmations`.
+
+### 5. Move the appointment to the second slot
+
+A successful reschedule returns `200 OK` with the same appointment ID and booking reference. The first slot is available again when the current schedule still allows it.
+
+```powershell
+$move = @{ target_slot_id = $nextSlotId } | ConvertTo-Json
+$rescheduled = Invoke-RestMethod "$appointmentUrl/reschedule" -Method Post @patientJson -Body $move
+$rescheduled.data | Format-List id, booking_reference, doctor_slot_id, status
+$slotsAfterMove = (Invoke-RestMethod $slotsUrl -Headers $patientHeaders).data
+$slotsAfterMove | Format-Table id, starts_at -AutoSize
+```
+
+### 6. Cancel the moved appointment
+
+The response returns `200 OK` with `cancelled` status and the saved reason. In the demo, both slots appear in the available listing again.
+
+```powershell
+$reason = @{ reason = 'Plans changed.' } | ConvertTo-Json
+$cancelled = Invoke-RestMethod "$appointmentUrl/cancel" -Method Post @patientJson -Body $reason
+$cancelled.data | Format-List booking_reference, status, cancelled_at, cancellation_reason
+$slotsAfterCancel = (Invoke-RestMethod $slotsUrl -Headers $patientHeaders).data
+$slotsAfterCancel | Format-Table id, starts_at -AutoSize
+```
+
+## API reference
+
+| Method and path | Caller | Success |
 | --- | --- | --- |
-| `POST /api/login` | `200` | Issue a token valid for 24 hours. Login is limited to 10 requests per minute per IP. |
-| `GET /api/me` | `200` | Return the authenticated account's ID, name, email, and assigned role. |
-| `POST /api/logout` | `204` | Revoke the token supplied in the request. |
-
-Invalid credentials and missing, invalid, expired, or revoked tokens return `401`. Malformed login input returns `422` and requests above the login limit return `429`. Account roles come from the database. The assessment uses seeded accounts for sign-in.
-
-## Dated doctor availability
-
-| Method and path | Role | Success |
-| --- | --- | --- |
+| `POST /api/login` | Public | `200` with `data.token`, `data.token_type` and `data.expires_at` |
+| `GET /api/me` | Authenticated | `200` with account ID, name, email, and role |
+| `POST /api/logout` | Authenticated | `204` after revoking the token used for the request |
 | `PUT /api/me/availability/dates/{date}` | Doctor | `200` with the saved window |
-| `GET /api/doctors/{doctor}/slots?date=YYYY-MM-DD` | Patient | `200` with available slots in start order, 50 per page |
+| `GET /api/doctors/{doctor}/slots?date=YYYY-MM-DD` | Patient | `200` with up to 50 available future slots per page, ordered by start time |
+| `POST /api/appointments` | Patient | `201` with the booking created using `doctor_slot_id` |
+| `POST /api/appointments/{appointment}/reschedule` | Appointment owner | `200` with the existing booking reference and the slot from `target_slot_id` |
+| `POST /api/appointments/{appointment}/cancel` | Appointment owner | `200` with the cancellation time and saved `reason` |
 
-Send `start_time` and `end_time` in `HH:mm` format and `slot_duration_minutes` as a positive integer. The date in the URL is a UTC date and must be today or later. Each doctor can save one same-day window per date. A window can start earlier today, but only complete slots starting strictly in the future are published. Slot timestamps are returned as ISO 8601 with a UTC offset. Omit the listing's `date` filter to browse all upcoming slots.
+| Error | When it occurs |
+| --- | --- |
+| `401 Unauthorized` | Invalid credentials, or a missing, expired, revoked, or invalid token |
+| `403 Forbidden` | The account lacks the required role or appointment ownership |
+| `404 Not Found` | The requested route or resource does not exist |
+| `409 Conflict` | The slot is taken, withdrawn, or has started. It also covers appointments that can no longer be changed or conflicting legacy availability. Refresh the slot list after a slot conflict. |
+| `422 Unprocessable Content` | Invalid input, an unknown slot ID, or a reschedule to the current slot or a different doctor |
+| `429 Too Many Requests` | The caller exceeds 10 login requests per minute per IP |
 
-Schedule saves lock the doctor and reconcile affected slots in ascending ID order in one transaction. Repeating a save preserves IDs for unchanged slots. Changed or removed slots are withdrawn, and an active reservation blocks any overlapping replacement. Existing appointments keep their original slot and booking reference. The published-start index allows a replacement at the same start time without reactivating a withdrawn ID.
+## Business rules and design decisions
 
-The API uses `401` for missing or invalid credentials, `403` for a caller with the wrong role, `404` for an unknown doctor, and `422` for invalid input. A pre-existing schedule with multiple windows on the requested date or a cross-date window returns `409` so the dated save preserves that schedule.
+### Availability and appointment changes
 
-## Book an appointment
+- A doctor sets one window per UTC date. Use `HH:mm` and a slot duration in minutes that fits inside the window. The API publishes only complete slots with future start times. Omit the date filter to list all upcoming slots.
+- The app, MySQL sessions, and API timestamps use UTC. Weekly hours, breaks, and rolling slot generation are planned extensions.
+- The patient who owns an appointment can cancel or reschedule it strictly before its start. There is no minimum notice. Cancel with a non-blank reason of up to 500 characters. To switch doctors, cancel the original appointment and book again.
 
-A signed-in patient submits `doctor_slot_id` as JSON to `POST /api/appointments`. The `201` response includes the booking reference, doctor, slot, UTC start and end times, and the appointment's `scheduled` status. The patient comes from the authenticated account.
+### Preventing double booking
 
-The booking transaction locks the doctor before the slot, then rechecks publication, start time, and the current reservation. It saves the appointment and reservation together. A withdrawn, started, or reserved slot returns `409`. A missing, malformed, or unknown slot ID returns `422`.
+- An appointment keeps its unique ULID booking reference. Each active reservation points to an appointment and a slot. Separate unique indexes prevent two reservations for one slot and two reservations for one appointment.
+- Write transactions lock the doctor first, then the existing appointment when applicable, then affected slots in ascending ID order. The service rechecks time, publication, and occupancy inside the transaction.
+- A composite foreign key moves the reservation with the appointment in one transaction. A failed reschedule preserves the original reservation. Cancelling releases the reservation and keeps the appointment record and reason.
 
-## Cancel an appointment
+### Editing the doctor's schedule
 
-The patient who owns the appointment sends a non-blank `reason` of up to 500 characters to `POST /api/appointments/{appointment}/cancel`. Cancellation is allowed strictly before the appointment's start time. The `200` response preserves the booking reference and includes `cancelled` status, the UTC cancellation time, and the saved reason.
+- An edit withdraws changed slots and preserves confirmed appointments. A confirmed reservation blocks overlapping replacement slots.
+- A released interval becomes bookable when it is still in the future and the current schedule permits it. Retired slot IDs stay withdrawn. The published-start index allows a fresh ID at the same start time.
+- The slot-publication migration can restore the earlier unique doctor/start index during rollback while historical start times remain unique.
 
-Cancellation locks the doctor, appointment, and affected slots in ascending slot ID order. It saves the cancellation and releases the reservation in one transaction. The current schedule determines which intervals become bookable again. A withdrawn slot ID stays withdrawn. When its time is eligible again, the schedule publishes a new slot ID.
+### Sending confirmation
 
-The API returns `403` for a caller who cannot cancel the appointment, `404` for an unknown appointment, `422` for an invalid reason, and `409` for a started, previously cancelled, or otherwise inconsistent booking.
-
-## Reschedule an appointment
-
-The patient who owns a scheduled appointment sends `target_slot_id` as JSON to `POST /api/appointments/{appointment}/reschedule`. The target must be a different, published, unreserved future slot for the same doctor. The owner can move the appointment only before its scheduled start. To change doctors, cancel the existing appointment and book a new one.
-
-The service locks the doctor, appointment, and affected slots in ascending slot ID order. It moves the appointment and its existing reservation in one transaction. The `200` response keeps the booking reference and shows the new time. A failed move rolls back and leaves the original reservation active. The old time becomes bookable again only when it is still in the future and the current schedule allows it. A withdrawn slot ID stays withdrawn.
-
-The API returns `403` for a caller who cannot reschedule the appointment, `404` for an unknown appointment, and `422` for missing or invalid input, the current slot, or a different doctor's slot. A started or cancelled appointment, or a target slot that is withdrawn, started, or taken, returns `409`.
-
-## Booking confirmation
-
-The booking transaction saves a pending confirmation notification alongside the appointment and reservation. The notification stores the booking reference, doctor, and UTC slot times. After the booking commits, a separate transaction clears the pending flag and writes the email job to the database queue. An enqueue failure rolls back that handoff and leaves the booking successful. The pending record can be retried, and each notification is handed off to the queue once. A rolled-back or rejected booking leaves no confirmation job.
-
-For local verification, keep `QUEUE_CONNECTION=database` and `MAIL_MAILER=log` from `.env.example`. Use the application's database connection for the database queue so the pending flag and job share a transaction. Run `php artisan queue:work database` to process jobs and `php artisan schedule:work` to retry pending confirmations every minute. To retry immediately, run `php artisan booking:retry-confirmations`. The worker reads the saved notification and writes the simulated email to the application log.
-
-## Database design
-
-- Doctor availability stores a dated window and a configurable duration. Slots belong to the same doctor as their availability window. The application and MySQL sessions use UTC.
-- The slot publication migration preserves withdrawn rows. A rollback can restore the old unique doctor/start index while historical starts remain unique. Once a replacement shares a historical start, the rollback stops before dropping publication data.
-- An appointment has an internal ID and a unique ULID booking reference. Cancellation can retain its status, timestamp and reason after releasing the slot.
-- `slot_reservations` stores current occupancy. Separate unique indexes on `doctor_slot_id` and `appointment_id` enforce one active reservation per slot and per appointment.
-- A composite foreign key ties a reservation to its appointment's current slot. Its update cascade moves the reservation with the appointment and lets the target uniqueness constraint reject conflicts.
-- Booking confirmation uses Laravel's existing notification and job tables. Job payloads carry the notification ID, and the worker reads the booking details from the saved record.
+The booking transaction saves the appointment, reservation, and pending notification together. After commit, a second transaction queues the email and clears the pending flag on the same database connection. If enqueueing fails, the booking stays valid and the notification stays pending for retry. Rejected and rolled-back bookings leave no confirmation job.
 
 ## Verification
 
-Run `composer check` before committing each story. It validates the Composer lockfile and PSR-4 class paths, checks PSR-12 formatting with Pint, and runs PHPUnit. Tests cover application boot, demo data, token authentication, booking integrity, releasing a slot and rollback of a conflicting slot move.
+Run `composer check` with no database overrides for Composer validation, PSR-4, PSR-12 formatting, and the in-memory SQLite suite.
 
-For MySQL integration testing, create a **dedicated test database**. Set `DB_CONNECTION=mysql`, `DB_DATABASE` and the test database credentials in the shell, then run `php artisan test`. The test suite recreates tables in the selected database.
+For the MySQL race and integration tests, create a dedicated test database. **Use only this test database. The suite recreates its tables.**
 
-## Implementation order
+```sql
+CREATE DATABASE doctor_appointment_booking_test CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE USER 'appointment_test'@'127.0.0.1' IDENTIFIED BY 'replace-with-test-password';
+GRANT ALL PRIVILEGES ON doctor_appointment_booking_test.* TO 'appointment_test'@'127.0.0.1';
+```
 
-The first pass includes Sanctum authentication, dated availability, slot listing, patient-authorized booking, queued confirmation, cancellation, and rescheduling. Weekly hours, breaks, date overrides and rolling generation are the second pass.
+Point a separate terminal at the test database and run the suite.
 
-For the assessment target of 200 doctors and 10,000 bookings per day, the design uses indexed doctor/date queries and unique reservation keys. The MySQL suite checks that two simultaneous booking requests produce one booking, reservation, and confirmation. It also checks that a booking and a reschedule competing for the same slot produce one winner and that a rejected move preserves the original reservation. Queue workers handle email delivery after the booking commits.
+```powershell
+$env:APP_ENV = 'testing'
+$env:DB_CONNECTION = 'mysql'
+$env:DB_URL = 'null'
+$env:DB_HOST = '127.0.0.1'
+$env:DB_PORT = '3306'
+$env:DB_DATABASE = 'doctor_appointment_booking_test'
+$env:DB_USERNAME = 'appointment_test'
+$env:DB_PASSWORD = 'replace-with-test-password'
+php artisan test
+```
+
+MySQL verifies concurrent booking, booking versus rescheduling, and both schedule-edit commit orders. The suite also covers the API lifecycle and confirmation rollback, processing, and retry.
+
+## Performance and scaling
+
+The target is **200 doctors and 10,000 bookings per day**, about **0.12 bookings per second** across 24 hours. Size capacity for peak slot releases and requests competing for the same doctor.
+
+| Area | Design and scaling considerations |
+| --- | --- |
+| Slot reads | The `(doctor_id, published_starts_at)` index supports paginated doctor and date lookups. The unique reservation index supports occupancy checks. Monitor query plans and listing latency. |
+| Booking writes | Keep transactions short and write to the MySQL primary. Monitor connection use, lock waits, deadlocks, and `409` rates during peak demand. |
+| API capacity | Add stateless API instances behind a load balancer as demand grows. Share Sanctum tokens and reservations through MySQL, and use a shared cache for rate limits. |
+| Email capacity | Scale supervised queue workers separately. Monitor job backlog, the oldest pending confirmation, and failed jobs. Keep the queue handoff on the booking database connection so job creation and the pending-flag update stay atomic. |
+
+Load-test slot browsing, booking bursts across multiple doctors, and requests competing for the same doctor. Track percentile latency and queue delay, and verify that each slot still has at most one active reservation.
