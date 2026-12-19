@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 class ApplicationBootTest extends TestCase
@@ -13,10 +14,20 @@ class ApplicationBootTest extends TestCase
         $this->get('/up')->assertOk();
     }
 
-    public function test_an_unknown_api_route_renders_a_json_not_found_response(): void
+    #[DataProvider('unknownApiPaths')]
+    public function test_unknown_api_routes_return_json_errors(string $path): void
     {
-        $this->get('/api/nonexistent')
+        $this->get($path)
             ->assertNotFound()
             ->assertJsonStructure(['message']);
+    }
+
+    /** @return array<string, array{string}> */
+    public static function unknownApiPaths(): array
+    {
+        return [
+            'API root' => ['/api'],
+            'unknown endpoint' => ['/api/nonexistent'],
+        ];
     }
 }

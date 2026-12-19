@@ -14,7 +14,7 @@ Requirements are PHP 8.3 or later, Composer 2, and MySQL with PDO MySQL enabled.
 
 ### Demo data
 
-The local seeder creates one doctor, two patients and four 60-minute slots from 09:00 to 13:00 UTC on the next calendar day. Reseeding on the same date preserves the existing accounts and slots.
+The local seeder creates one doctor, two patients and four 60-minute slots from 09:00 to 13:00 UTC on the next calendar day. Reseeding preserves existing accounts and availability, including edited windows and previously removed slots.
 
 | Account | Role |
 | --- | --- |
@@ -26,7 +26,7 @@ The local demo password is `appointment-demo-password`. Sanctum login and protec
 
 ## Database design
 
-- Doctor availability stores a dated window and a configurable duration. Slots belong to the same doctor as their availability window. Timestamps are stored in UTC.
+- Doctor availability stores a dated window and a configurable duration. Slots belong to the same doctor as their availability window. The application and MySQL sessions use UTC.
 - An appointment has an internal ID and a unique ULID booking reference. Cancellation can retain its status, timestamp and reason after releasing the slot.
 - `slot_reservations` stores current occupancy. Separate unique indexes on `doctor_slot_id` and `appointment_id` enforce one active reservation per slot and per appointment.
 - A composite foreign key ties a reservation to its appointment's current slot. Its update cascade moves the reservation with the appointment and lets the target uniqueness constraint reject conflicts.

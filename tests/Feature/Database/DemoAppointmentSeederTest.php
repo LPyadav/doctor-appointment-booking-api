@@ -11,6 +11,7 @@ use Carbon\CarbonImmutable;
 use Database\Seeders\DemoAppointmentSeeder;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
 use Illuminate\Support\Facades\Hash;
+use RuntimeException;
 use Tests\TestCase;
 
 class DemoAppointmentSeederTest extends TestCase
@@ -56,6 +57,45 @@ class DemoAppointmentSeederTest extends TestCase
         $this->assertDatabaseCount('doctor_availabilities', 1);
         $this->assertDatabaseCount('doctor_slots', 4);
         $this->assertDatabaseCount('appointments', 0);
+    }
+
+    public function test_reseeding_preserves_an_edited_availability_window_and_removed_slots(): void
+    {
+        $this->travelTo(CarbonImmutable::parse('2026-12-20 14:00:00', 'UTC'));
+        $this->seed();
+        $doctor = User::query()->where('email', 'doctor@appointments.test')->firstOrFail();
+        $availability = $doctor->availabilities()->sole();
+        $revisedEndsAt = $availability->starts_at->addHour();
+        $availability->update(['ends_at' => $revisedEndsAt]);
+        $availability->slots()->where('starts_at', '>=', $revisedEndsAt)->delete();
+
+        $this->seed();
+
+        $this->assertDatabaseCount('doctor_availabilities', 1);
+        $this->assertDatabaseCount('doctor_slots', 1);
+        self::assertSame('10:00', $availability->refresh()->ends_at->format('H:i'));
+        self::assertSame('09:00', $availability->slots()->sole()->starts_at->format('H:i'));
+    }
+
+    public function test_the_seeder_rejects_a_demo_email_that_belongs_to_a_different_role(): void
+    {
+        User::factory()->doctor()->create(['email' => 'patient@appointments.test']);
+
+        try {
+            $this->seed();
+        } catch (RuntimeException $exception) {
+            self::assertSame(
+                'The demo account patient@appointments.test already exists with a different role.',
+                $exception->getMessage(),
+            );
+            $this->assertDatabaseCount('users', 1);
+            $this->assertDatabaseCount('doctor_availabilities', 0);
+            $this->assertDatabaseCount('doctor_slots', 0);
+
+            return;
+        }
+
+        self::fail('The demo seeder accepted an account with the wrong role.');
     }
 
     public function test_demo_accounts_and_slots_are_not_seeded_in_production(): void

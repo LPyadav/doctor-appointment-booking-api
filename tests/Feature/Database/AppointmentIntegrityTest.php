@@ -22,6 +22,15 @@ class AppointmentIntegrityTest extends TestCase
 {
     use LazilyRefreshDatabase;
 
+    public function test_mysql_uses_utc_for_the_application_session(): void
+    {
+        if (DB::connection()->getDriverName() !== 'mysql') {
+            self::markTestSkipped('This test verifies a MySQL session setting.');
+        }
+
+        self::assertSame('+00:00', DB::scalar('SELECT @@SESSION.time_zone'));
+    }
+
     public function test_a_new_appointment_receives_a_unique_booking_reference_and_a_reservation(): void
     {
         [$firstSlot, $secondSlot] = $this->slots();
@@ -51,7 +60,7 @@ class AppointmentIntegrityTest extends TestCase
         }
     }
 
-    public function test_the_database_rejects_a_reservation_for_an_appointments_wrong_slot(): void
+    public function test_a_reservation_must_match_the_appointments_slot(): void
     {
         [$originalSlot, $wrongSlot] = $this->slots();
         $appointment = Appointment::factory()->for($originalSlot, 'slot')->create();
