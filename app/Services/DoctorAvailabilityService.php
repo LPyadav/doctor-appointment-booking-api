@@ -74,17 +74,21 @@ final class DoctorAvailabilityService
      *
      * @return Collection<int, DoctorSlot>
      */
-    public function lockSlotsForDay(User $doctor, CarbonImmutable $dayStart, ?int $includeSlotId = null): Collection
+    public function lockSlotsForDay(User $doctor, CarbonImmutable $dayStart, int ...$additionalSlotIds): Collection
     {
         return DoctorSlot::query()
             ->where('doctor_id', $doctor->getKey())
-            ->where('starts_at', '>=', $dayStart)
-            ->where('starts_at', '<', $dayStart->addDay())
-            ->where(static function (Builder $query) use ($includeSlotId): void {
-                $query->whereNull('withdrawn_at')->orWhereHas('reservation');
+            ->where(static function (Builder $query) use ($dayStart, $additionalSlotIds): void {
+                $query->where(static function (Builder $daySlots) use ($dayStart): void {
+                    $daySlots->where('starts_at', '>=', $dayStart)
+                        ->where('starts_at', '<', $dayStart->addDay())
+                        ->where(static function (Builder $visibleSlots): void {
+                            $visibleSlots->whereNull('withdrawn_at')->orWhereHas('reservation');
+                        });
+                });
 
-                if ($includeSlotId !== null) {
-                    $query->orWhereKey($includeSlotId);
+                if ($additionalSlotIds !== []) {
+                    $query->orWhereKey($additionalSlotIds);
                 }
             })
             ->withExists('reservation')
@@ -94,10 +98,17 @@ final class DoctorAvailabilityService
     }
 
     /** @param Collection<int, DoctorSlot> $slots Slots locked before the reservation was released. */
-    public function reconcileAfterRelease(User $doctor, DoctorSlot $released, Collection $slots, CarbonImmutable $now): void
-    {
+    public function reconcileAfterRelease(
+        User $doctor,
+        DoctorSlot $released,
+        Collection $slots,
+        CarbonImmutable $now,
+        ?int $reservedSlotId = null,
+    ): void {
+        $dayStart = $released->starts_at->startOfDay();
+
         try {
-            $availability = $this->findDatedWindow($doctor, $released->starts_at->startOfDay());
+            $availability = $this->findDatedWindow($doctor, $dayStart);
         } catch (DatedAvailabilityConflictException) {
             $availability = null;
         }
@@ -111,7 +122,9 @@ final class DoctorAvailabilityService
             return;
         }
 
-        $this->reconcileSlots($availability, $slots, $now, $released->getKey());
+        $daySlots = $slots->filter(static fn (DoctorSlot $slot): bool => $slot->starts_at->isSameDay($dayStart));
+
+        $this->reconcileSlots($availability, $daySlots, $now, $released->getKey(), $reservedSlotId);
     }
 
     private function findDatedWindow(User $doctor, CarbonImmutable $dayStart): ?DoctorAvailability
@@ -141,13 +154,15 @@ final class DoctorAvailabilityService
         Collection $slots,
         CarbonImmutable $now,
         ?int $releasedSlotId = null,
+        ?int $reservedSlotId = null,
     ): void {
         $published = $slots
             ->filter(static fn (DoctorSlot $slot): bool => $slot->withdrawn_at === null && $slot->starts_at->gt($now))
             ->keyBy(static fn (DoctorSlot $slot): int => $slot->starts_at->getTimestamp());
         $reserved = $slots
             ->filter(static fn (DoctorSlot $slot): bool =>
-                $slot->reservation_exists && $slot->getKey() !== $releasedSlotId && $slot->ends_at->gt($now))
+                $slot->getKey() !== $releasedSlotId && $slot->ends_at->gt($now)
+                && ($slot->reservation_exists || $slot->getKey() === $reservedSlotId))
             ->map(static fn (DoctorSlot $slot): array => [
                 'id' => $slot->getKey(),
                 'start' => $slot->starts_at->getTimestamp(),

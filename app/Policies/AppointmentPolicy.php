@@ -17,6 +17,16 @@ class AppointmentPolicy
 
     public function cancel(User $user, Appointment $appointment): bool
     {
+        return $this->ownsAppointment($user, $appointment);
+    }
+
+    public function reschedule(User $user, Appointment $appointment): bool
+    {
+        return $this->ownsAppointment($user, $appointment);
+    }
+
+    private function ownsAppointment(User $user, Appointment $appointment): bool
+    {
         return $user->role === UserRole::Patient && $appointment->patient_id === $user->getKey();
     }
 }
