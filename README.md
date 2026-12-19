@@ -63,6 +63,14 @@ Cancellation locks the doctor, appointment, and affected slots in ascending slot
 
 The API returns `403` for a caller who cannot cancel the appointment, `404` for an unknown appointment, `422` for an invalid reason, and `409` for a started, previously cancelled, or otherwise inconsistent booking.
 
+## Reschedule an appointment
+
+The patient who owns a scheduled appointment sends `target_slot_id` as JSON to `POST /api/appointments/{appointment}/reschedule`. The target must be a different, published, unreserved future slot for the same doctor. The owner can move the appointment only before its scheduled start. To change doctors, cancel the existing appointment and book a new one.
+
+The service locks the doctor, appointment, and affected slots in ascending slot ID order. It moves the appointment and its existing reservation in one transaction. The `200` response keeps the booking reference and shows the new time. A failed move rolls back and leaves the original reservation active. The old time becomes bookable again only when it is still in the future and the current schedule allows it. A withdrawn slot ID stays withdrawn.
+
+The API returns `403` for a caller who cannot reschedule the appointment, `404` for an unknown appointment, and `422` for missing or invalid input, the current slot, or a different doctor's slot. A started or cancelled appointment, or a target slot that is withdrawn, started, or taken, returns `409`.
+
 ## Booking confirmation
 
 The booking transaction saves a pending confirmation notification alongside the appointment and reservation. The notification stores the booking reference, doctor, and UTC slot times. After the booking commits, a separate transaction clears the pending flag and writes the email job to the database queue. An enqueue failure rolls back that handoff and leaves the booking successful. The pending record can be retried, and each notification is handed off to the queue once. A rolled-back or rejected booking leaves no confirmation job.
@@ -86,6 +94,6 @@ For MySQL integration testing, create a **dedicated test database**. Set `DB_CON
 
 ## Implementation order
 
-The first pass includes Sanctum authentication, dated availability, slot listing, patient-authorized booking, queued confirmation, and cancellation. Rescheduling follows. Weekly hours, breaks, date overrides and rolling generation are the second pass.
+The first pass includes Sanctum authentication, dated availability, slot listing, patient-authorized booking, queued confirmation, cancellation, and rescheduling. Weekly hours, breaks, date overrides and rolling generation are the second pass.
 
-For the assessment target of 200 doctors and 10,000 bookings per day, the design uses indexed doctor/date queries and unique reservation keys. The MySQL suite sends two concurrent requests for the same slot and checks that exactly one booking, reservation, and confirmation are saved. Queue workers handle email delivery after the booking commits.
+For the assessment target of 200 doctors and 10,000 bookings per day, the design uses indexed doctor/date queries and unique reservation keys. The MySQL suite checks that two simultaneous booking requests produce one booking, reservation, and confirmation. It also checks that a booking and a reschedule competing for the same slot produce one winner and that a rejected move preserves the original reservation. Queue workers handle email delivery after the booking commits.

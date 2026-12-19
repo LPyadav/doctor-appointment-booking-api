@@ -25,4 +25,7 @@ Route::middleware('auth:sanctum')->group(function (): void {
     Route::post('/appointments/{appointment}/cancel', [AppointmentController::class, 'cancel'])
         ->whereNumber('appointment')
         ->name('appointments.cancel');
+    Route::post('/appointments/{appointment}/reschedule', [AppointmentController::class, 'reschedule'])
+        ->whereNumber('appointment')
+        ->name('appointments.reschedule');
 });

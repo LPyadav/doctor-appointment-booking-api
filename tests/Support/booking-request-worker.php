@@ -21,11 +21,15 @@ DB::connection()->beforeExecuting(static function (string $query): void {
     }
 });
 
-$request = Request::create('/api/appointments', 'POST', server: [
+$appointmentId = isset($argv[2]) ? (int) $argv[2] : null;
+$path = $appointmentId === null ? '/api/appointments' : "/api/appointments/{$appointmentId}/reschedule";
+$slotField = $appointmentId === null ? 'doctor_slot_id' : 'target_slot_id';
+
+$request = Request::create($path, 'POST', server: [
     'CONTENT_TYPE' => 'application/json',
     'HTTP_ACCEPT' => 'application/json',
     'HTTP_AUTHORIZATION' => 'Bearer '.trim(stream_get_contents(STDIN)),
-], content: json_encode(['doctor_slot_id' => (int) $argv[1]], JSON_THROW_ON_ERROR));
+], content: json_encode([$slotField => (int) $argv[1]], JSON_THROW_ON_ERROR));
 
 $response = $kernel->handle($request);
 $kernel->terminate($request, $response);

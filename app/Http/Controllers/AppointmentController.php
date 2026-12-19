@@ -6,6 +6,7 @@ namespace App\Http\Controllers;
 
 use App\Http\Requests\BookAppointmentRequest;
 use App\Http\Requests\CancelAppointmentRequest;
+use App\Http\Requests\RescheduleAppointmentRequest;
 use App\Http\Resources\AppointmentResource;
 use App\Http\Responses\ApiResponse;
 use App\Models\Appointment;
@@ -38,5 +39,14 @@ class AppointmentController extends Controller
         $cancelled = $this->appointments->cancel($patient, $appointment, $request->validated('reason'));
 
         return $this->responses->success(new AppointmentResource($cancelled));
+    }
+
+    public function reschedule(RescheduleAppointmentRequest $request, Appointment $appointment): JsonResponse
+    {
+        /** @var User $patient */
+        $patient = $request->user();
+        $rescheduled = $this->appointments->reschedule($patient, $appointment, (int) $request->validated('target_slot_id'));
+
+        return $this->responses->success(new AppointmentResource($rescheduled));
     }
 }

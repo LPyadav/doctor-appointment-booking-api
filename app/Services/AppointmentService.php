@@ -7,6 +7,7 @@ namespace App\Services;
 use App\Enums\AppointmentStatus;
 use App\Enums\UserRole;
 use App\Exceptions\AppointmentCancellationConflictException;
+use App\Exceptions\AppointmentRescheduleConflictException;
 use App\Exceptions\AppointmentSlotUnavailableException;
 use App\Jobs\SendBookingConfirmation;
 use App\Models\Appointment;
@@ -17,6 +18,7 @@ use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 
 final class AppointmentService
 {
@@ -115,6 +117,63 @@ final class AppointmentService
             $this->availability->reconcileAfterRelease($doctor, $slot, $slots, $now);
 
             return $lockedAppointment->setRelation('slot', $slot);
+        }, attempts: 3);
+    }
+
+    public function reschedule(User $patient, Appointment $appointment, int $targetSlotId): Appointment
+    {
+        $doctorId = $appointment->slot()->firstOrFail(['doctor_id'])->doctor_id;
+
+        return DB::transaction(function () use ($patient, $appointment, $targetSlotId, $doctorId): Appointment {
+            $doctor = User::query()->lockForUpdate()->findOrFail($doctorId, ['id']);
+            $lockedAppointment = Appointment::query()->lockForUpdate()->findOrFail($appointment->getKey());
+            Gate::forUser($patient)->authorize('reschedule', $lockedAppointment);
+
+            if ($lockedAppointment->status !== AppointmentStatus::Scheduled) {
+                throw new AppointmentRescheduleConflictException('Only scheduled appointments can be rescheduled.');
+            }
+
+            $sourceSlotId = $lockedAppointment->doctor_slot_id;
+
+            if ($targetSlotId === $sourceSlotId) {
+                throw ValidationException::withMessages(['target_slot_id' => 'Choose a different slot.']);
+            }
+
+            $targetDoctorId = DoctorSlot::query()->findOrFail($targetSlotId, ['doctor_id'])->doctor_id;
+
+            if ($targetDoctorId !== $doctorId) {
+                throw ValidationException::withMessages(['target_slot_id' => 'Choose a slot with the same doctor.']);
+            }
+
+            $day = $lockedAppointment->slot()->where('doctor_id', $doctorId)->firstOrFail(['starts_at'])
+                ->starts_at->startOfDay();
+            $slots = $this->availability->lockSlotsForDay($doctor, $day, $sourceSlotId, $targetSlotId);
+            $source = $slots->find($sourceSlotId);
+            $target = $slots->find($targetSlotId);
+            $now = CarbonImmutable::now('UTC');
+
+            if (!$source instanceof DoctorSlot || !$source->reservation_exists) {
+                throw new AppointmentRescheduleConflictException('The appointment has no active reservation.');
+            }
+
+            if ($source->starts_at->lte($now)) {
+                throw new AppointmentRescheduleConflictException('Reschedule the appointment before its start time.');
+            }
+
+            if (!$target instanceof DoctorSlot || $target->withdrawn_at !== null
+                || $target->starts_at->lte($now) || $target->reservation_exists) {
+                throw new AppointmentSlotUnavailableException();
+            }
+
+            try {
+                $lockedAppointment->update(['doctor_slot_id' => $target->getKey()]);
+            } catch (UniqueConstraintViolationException $exception) {
+                throw new AppointmentSlotUnavailableException(previous: $exception);
+            }
+
+            $this->availability->reconcileAfterRelease($doctor, $source, $slots, $now, $target->getKey());
+
+            return $lockedAppointment->setRelation('slot', $target);
         }, attempts: 3);
     }
 }
