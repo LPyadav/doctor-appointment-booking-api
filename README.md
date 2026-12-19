@@ -55,6 +55,12 @@ A signed-in patient submits `doctor_slot_id` as JSON to `POST /api/appointments`
 
 The booking transaction locks the doctor before the slot, then rechecks publication, start time, and the current reservation. It saves the appointment and reservation together. A withdrawn, started, or reserved slot returns `409`. A missing, malformed, or unknown slot ID returns `422`.
 
+## Booking confirmation
+
+The booking transaction saves a pending confirmation notification alongside the appointment and reservation. The notification stores the booking reference, doctor, and UTC slot times. After the booking commits, a separate transaction clears the pending flag and writes the email job to the database queue. An enqueue failure rolls back that handoff and leaves the booking successful. The pending record can be retried, and each notification is handed off to the queue once. A rolled-back or rejected booking leaves no confirmation job.
+
+For local verification, keep `QUEUE_CONNECTION=database` and `MAIL_MAILER=log` from `.env.example`. Use the application's database connection for the database queue so the pending flag and job share a transaction. Run `php artisan queue:work database` to process jobs and `php artisan schedule:work` to retry pending confirmations every minute. To retry immediately, run `php artisan booking:retry-confirmations`. The worker reads the saved notification and writes the simulated email to the application log.
+
 ## Database design
 
 - Doctor availability stores a dated window and a configurable duration. Slots belong to the same doctor as their availability window. The application and MySQL sessions use UTC.
@@ -62,7 +68,7 @@ The booking transaction locks the doctor before the slot, then rechecks publicat
 - An appointment has an internal ID and a unique ULID booking reference. Cancellation can retain its status, timestamp and reason after releasing the slot.
 - `slot_reservations` stores current occupancy. Separate unique indexes on `doctor_slot_id` and `appointment_id` enforce one active reservation per slot and per appointment.
 - A composite foreign key ties a reservation to its appointment's current slot. Its update cascade moves the reservation with the appointment and lets the target uniqueness constraint reject conflicts.
-- Notification and job tables support a future booking confirmation that is recorded in the booking transaction and queued after commit.
+- Booking confirmation uses Laravel's existing notification and job tables. Job payloads carry the notification ID, and the worker reads the booking details from the saved record.
 
 ## Verification
 
@@ -72,6 +78,6 @@ For MySQL integration testing, create a **dedicated test database**. Set `DB_CON
 
 ## Implementation order
 
-The first pass includes Sanctum authentication, dated availability, slot listing and patient-authorized booking. Cancellation, rescheduling and queued confirmation follow. Weekly hours, breaks, date overrides and rolling generation are the second pass.
+The first pass includes Sanctum authentication, dated availability, slot listing, patient-authorized booking, and queued confirmation. Cancellation and rescheduling follow. Weekly hours, breaks, date overrides and rolling generation are the second pass.
 
-For the assessment target of 200 doctors and 10,000 bookings per day, the design uses indexed doctor/date queries and unique reservation keys. The MySQL suite sends two concurrent requests for the same slot and checks that exactly one booking and reservation are saved. A later story will keep email delivery outside the booking transaction.
+For the assessment target of 200 doctors and 10,000 bookings per day, the design uses indexed doctor/date queries and unique reservation keys. The MySQL suite sends two concurrent requests for the same slot and checks that exactly one booking, reservation, and confirmation are saved. Queue workers handle email delivery after the booking commits.

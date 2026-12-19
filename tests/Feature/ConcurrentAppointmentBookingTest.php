@@ -6,6 +6,7 @@ namespace Tests\Feature;
 
 use App\Models\DoctorSlot;
 use App\Models\User;
+use App\Jobs\SendBookingConfirmation;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Support\Facades\DB;
 use Symfony\Component\Process\Process;
@@ -68,6 +69,13 @@ class ConcurrentAppointmentBookingTest extends TestCase
         );
         $this->assertDatabaseCount('appointments', 1);
         $this->assertDatabaseCount('slot_reservations', 1);
+        $this->assertDatabaseCount('notifications', 1);
+        $this->assertDatabaseCount('jobs', 1);
+        $this->assertDatabaseHas('notifications', [
+            'notifiable_id' => $winnerPatient->getKey(),
+            'notifiable_type' => $winnerPatient->getMorphClass(),
+            'type' => SendBookingConfirmation::NOTIFICATION_TYPE,
+        ]);
         $this->assertDatabaseHas('appointments', [
             'id' => $winner['body']['data']['id'],
             'patient_id' => $winnerPatient->getKey(),
@@ -98,6 +106,9 @@ class ConcurrentAppointmentBookingTest extends TestCase
                 'DB_PASSWORD' => (string) $database['password'],
                 'DB_SOCKET' => (string) ($database['unix_socket'] ?? ''),
                 'CACHE_STORE' => 'array',
+                'QUEUE_CONNECTION' => 'database',
+                'DB_QUEUE_CONNECTION' => 'mysql',
+                'DB_QUEUE_TABLE' => 'jobs',
                 'SESSION_DRIVER' => 'array',
             ],
             $patient->createToken('concurrent-booking')->plainTextToken,
