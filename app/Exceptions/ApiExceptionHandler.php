@@ -36,5 +36,11 @@ final class ApiExceptionHandler
                 $exception,
             ),
         );
+
+        $exceptions->map(
+            AppointmentCancellationConflictException::class,
+            static fn (AppointmentCancellationConflictException $exception): ConflictHttpException =>
+                new ConflictHttpException($exception->getMessage(), $exception),
+        );
     }
 }

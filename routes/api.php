@@ -22,4 +22,7 @@ Route::middleware('auth:sanctum')->group(function (): void {
         ->whereNumber('doctor')
         ->name('doctors.slots.index');
     Route::post('/appointments', [AppointmentController::class, 'store'])->name('appointments.store');
+    Route::post('/appointments/{appointment}/cancel', [AppointmentController::class, 'cancel'])
+        ->whereNumber('appointment')
+        ->name('appointments.cancel');
 });

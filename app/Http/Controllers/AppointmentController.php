@@ -5,8 +5,10 @@ declare(strict_types=1);
 namespace App\Http\Controllers;
 
 use App\Http\Requests\BookAppointmentRequest;
+use App\Http\Requests\CancelAppointmentRequest;
 use App\Http\Resources\AppointmentResource;
 use App\Http\Responses\ApiResponse;
+use App\Models\Appointment;
 use App\Models\User;
 use App\Services\AppointmentService;
 use Illuminate\Http\JsonResponse;
@@ -27,5 +29,14 @@ class AppointmentController extends Controller
         $appointment = $this->appointments->book($patient, (int) $request->validated('doctor_slot_id'));
 
         return $this->responses->success(new AppointmentResource($appointment), status: Response::HTTP_CREATED);
+    }
+
+    public function cancel(CancelAppointmentRequest $request, Appointment $appointment): JsonResponse
+    {
+        /** @var User $patient */
+        $patient = $request->user();
+        $cancelled = $this->appointments->cancel($patient, $appointment, $request->validated('reason'));
+
+        return $this->responses->success(new AppointmentResource($cancelled));
     }
 }

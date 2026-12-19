@@ -11,6 +11,7 @@ use App\Models\DoctorSlot;
 use App\Models\User;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -36,21 +37,7 @@ final class DoctorAvailabilityService
                 ->findOrFail($doctor->getKey());
 
             $dayStart = $startsAt->startOfDay();
-            $dayEnd = $dayStart->addDay();
-            $windows = $lockedDoctor->availabilities()
-                ->where('starts_at', '<', $dayEnd)
-                ->where('ends_at', '>', $dayStart)
-                ->orderBy('starts_at')
-                ->limit(2)
-                ->get();
-
-            $availability = $windows->first() ?? $lockedDoctor->availabilities()->make();
-
-            if ($windows->count() > 1 || ($availability->exists && (
-                $availability->starts_at->lt($dayStart) || $availability->ends_at->gt($dayEnd)
-            ))) {
-                throw new DatedAvailabilityConflictException();
-            }
+            $availability = $this->findDatedWindow($lockedDoctor, $dayStart) ?? $lockedDoctor->availabilities()->make();
 
             $availability->fill([
                 'starts_at' => $startsAt,
@@ -58,7 +45,8 @@ final class DoctorAvailabilityService
                 'slot_duration_minutes' => $durationMinutes,
             ])->save();
 
-            $this->reconcileSlots($availability, $dayStart, $dayEnd);
+            $slots = $this->lockSlotsForDay($lockedDoctor, $dayStart);
+            $this->reconcileSlots($availability, $slots, CarbonImmutable::now('UTC'));
 
             return $availability;
         }, attempts: 3);
@@ -81,30 +69,85 @@ final class DoctorAvailabilityService
         return $slots->paginate(50)->appends(['date' => $date?->toDateString()]);
     }
 
-    private function reconcileSlots(
-        DoctorAvailability $availability,
-        CarbonImmutable $dayStart,
-        CarbonImmutable $dayEnd,
-    ): void {
-        $now = CarbonImmutable::now('UTC');
-        $slots = DoctorSlot::query()
-            ->where('doctor_id', $availability->doctor_id)
+    /**
+     * Lock this day's slots after the transaction has locked the doctor.
+     *
+     * @return Collection<int, DoctorSlot>
+     */
+    public function lockSlotsForDay(User $doctor, CarbonImmutable $dayStart, ?int $includeSlotId = null): Collection
+    {
+        return DoctorSlot::query()
+            ->where('doctor_id', $doctor->getKey())
             ->where('starts_at', '>=', $dayStart)
-            ->where('starts_at', '<', $dayEnd)
-            ->where('ends_at', '>', $now)
-            ->where(static function (Builder $query): void {
+            ->where('starts_at', '<', $dayStart->addDay())
+            ->where(static function (Builder $query) use ($includeSlotId): void {
                 $query->whereNull('withdrawn_at')->orWhereHas('reservation');
+
+                if ($includeSlotId !== null) {
+                    $query->orWhereKey($includeSlotId);
+                }
             })
             ->withExists('reservation')
             ->orderBy('id')
             ->lockForUpdate()
             ->get();
+    }
 
+    /** @param Collection<int, DoctorSlot> $slots Slots locked before the reservation was released. */
+    public function reconcileAfterRelease(User $doctor, DoctorSlot $released, Collection $slots, CarbonImmutable $now): void
+    {
+        try {
+            $availability = $this->findDatedWindow($doctor, $released->starts_at->startOfDay());
+        } catch (DatedAvailabilityConflictException) {
+            $availability = null;
+        }
+
+        if ($availability === null) {
+            if ($released->withdrawn_at === null) {
+                $released->withdrawn_at = $now;
+                $released->save();
+            }
+
+            return;
+        }
+
+        $this->reconcileSlots($availability, $slots, $now, $released->getKey());
+    }
+
+    private function findDatedWindow(User $doctor, CarbonImmutable $dayStart): ?DoctorAvailability
+    {
+        $dayEnd = $dayStart->addDay();
+        $windows = $doctor->availabilities()
+            ->where('starts_at', '<', $dayEnd)
+            ->where('ends_at', '>', $dayStart)
+            ->orderBy('starts_at')
+            ->limit(2)
+            ->get();
+
+        $availability = $windows->first();
+
+        if ($windows->count() > 1 || ($availability !== null && (
+            $availability->starts_at->lt($dayStart) || $availability->ends_at->gt($dayEnd)
+        ))) {
+            throw new DatedAvailabilityConflictException();
+        }
+
+        return $availability;
+    }
+
+    /** @param Collection<int, DoctorSlot> $slots */
+    private function reconcileSlots(
+        DoctorAvailability $availability,
+        Collection $slots,
+        CarbonImmutable $now,
+        ?int $releasedSlotId = null,
+    ): void {
         $published = $slots
             ->filter(static fn (DoctorSlot $slot): bool => $slot->withdrawn_at === null && $slot->starts_at->gt($now))
             ->keyBy(static fn (DoctorSlot $slot): int => $slot->starts_at->getTimestamp());
         $reserved = $slots
-            ->filter(static fn (DoctorSlot $slot): bool => $slot->reservation_exists)
+            ->filter(static fn (DoctorSlot $slot): bool =>
+                $slot->reservation_exists && $slot->getKey() !== $releasedSlotId && $slot->ends_at->gt($now))
             ->map(static fn (DoctorSlot $slot): array => [
                 'id' => $slot->getKey(),
                 'start' => $slot->starts_at->getTimestamp(),
