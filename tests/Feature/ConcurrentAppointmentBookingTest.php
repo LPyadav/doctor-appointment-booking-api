@@ -9,14 +9,26 @@ use App\Models\Appointment;
 use App\Models\DoctorSlot;
 use App\Models\SlotReservation;
 use App\Models\User;
+use Closure;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Testing\TestResponse;
 use Symfony\Component\Process\Process;
 use Tests\TestCase;
 
 class ConcurrentAppointmentBookingTest extends TestCase
 {
     use DatabaseMigrations;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        config([
+            'queue.connections.database.connection' => DB::getDefaultConnection(),
+            'queue.connections.database.table' => 'jobs',
+        ]);
+    }
 
     protected function beforeRefreshingDatabase(): void
     {
@@ -30,9 +42,10 @@ class ConcurrentAppointmentBookingTest extends TestCase
         $slot = DoctorSlot::factory()->create();
         $firstPatient = User::factory()->create();
         $secondPatient = User::factory()->create();
+        $payload = ['doctor_slot_id' => $slot->getKey()];
         $results = $this->runConcurrentRequests($slot->doctor_id, [
-            $this->appointmentWorker($slot, $firstPatient),
-            $this->appointmentWorker($slot, $secondPatient),
+            $this->requestWorker($firstPatient, 'POST', '/api/appointments', $payload),
+            $this->requestWorker($secondPatient, 'POST', '/api/appointments', $payload),
         ]);
 
         self::assertEqualsCanonicalizing([201, 409], array_column($results, 'status'));
@@ -77,32 +90,26 @@ class ConcurrentAppointmentBookingTest extends TestCase
         $appointment = Appointment::factory()->for($owner, 'patient')->for($source, 'slot')->create();
         $reservation = SlotReservation::factory()->for($appointment)->create();
         $bookingToken = $newPatient->createToken('concurrent-booking')->plainTextToken;
-        $rescheduleWorker = $this->appointmentWorker($target, $owner, $appointment);
+        $rescheduleWorker = $this->requestWorker(
+            $owner,
+            'POST',
+            '/api/appointments/'.$appointment->getKey().'/reschedule',
+            ['target_slot_id' => $target->getKey()],
+        );
 
-        config([
-            'queue.connections.database.connection' => DB::getDefaultConnection(),
-            'queue.connections.database.table' => 'jobs',
-        ]);
-
-        try {
-            $newAppointmentId = DB::transaction(function () use ($bookingToken, $target, $rescheduleWorker): int {
-                $booking = $this->withToken($bookingToken)
+        [$booking, $reschedule] = $this->commitWhileWorkerWaits(
+            function () use ($bookingToken, $target): TestResponse {
+                $response = $this->withToken($bookingToken)
                     ->postJson('/api/appointments', ['doctor_slot_id' => $target->getKey()])
                     ->assertCreated()
                     ->assertJsonPath('data.doctor_slot_id', $target->getKey());
                 $this->assertDatabaseCount('jobs', 0);
 
-                // The booking holds the doctor lock until this outer transaction commits.
-                $rescheduleWorker->start();
-                $this->waitForDoctorLock($rescheduleWorker);
-
-                return $booking->json('data.id');
-            });
-
-            $reschedule = $this->appointmentResult($rescheduleWorker);
-        } finally {
-            $rescheduleWorker->stop(1);
-        }
+                return $response;
+            },
+            $rescheduleWorker,
+        );
+        $newAppointmentId = $booking->json('data.id');
 
         self::assertSame(409, $reschedule['status']);
         self::assertSame(
@@ -137,6 +144,113 @@ class ConcurrentAppointmentBookingTest extends TestCase
         self::assertSame(SendBookingConfirmation::class, $payload['displayName']);
     }
 
+    public function test_a_schedule_edit_committing_first_rejects_a_booking_for_the_withdrawn_slot(): void
+    {
+        $slot = DoctorSlot::factory()->create();
+        $patient = User::factory()->create();
+        $editToken = $slot->doctor->createToken('availability-edit')->plainTextToken;
+        $path = '/api/me/availability/dates/'.$slot->starts_at->toDateString();
+        $window = $this->replacementWindow($slot);
+        $bookingWorker = $this->requestWorker($patient, 'POST', '/api/appointments', ['doctor_slot_id' => $slot->getKey()]);
+
+        [, $booking] = $this->commitWhileWorkerWaits(
+            fn (): TestResponse => $this->withToken($editToken)->putJson($path, $window)->assertOk(),
+            $bookingWorker,
+        );
+
+        self::assertSame(409, $booking['status']);
+        self::assertNotNull($slot->refresh()->withdrawn_at);
+        $replacement = DoctorSlot::query()
+            ->where('doctor_id', $slot->doctor_id)
+            ->whereNotNull('published_starts_at')
+            ->sole();
+        self::assertNotSame($slot->getKey(), $replacement->getKey());
+        self::assertSame($window['start_time'], $replacement->starts_at->format('H:i'));
+        self::assertSame($window['end_time'], $replacement->ends_at->format('H:i'));
+        $this->assertDatabaseCount('appointments', 0);
+        $this->assertDatabaseCount('slot_reservations', 0);
+        $this->assertDatabaseCount('notifications', 0);
+        $this->assertDatabaseCount('jobs', 0);
+    }
+
+    public function test_a_booking_committing_first_keeps_its_reservation_when_availability_changes(): void
+    {
+        $slot = DoctorSlot::factory()->create();
+        $patient = User::factory()->create();
+        $bookingToken = $patient->createToken('concurrent-booking')->plainTextToken;
+        $scheduleWorker = $this->requestWorker(
+            $slot->doctor,
+            'PUT',
+            '/api/me/availability/dates/'.$slot->starts_at->toDateString(),
+            $this->replacementWindow($slot),
+        );
+
+        [$booking, $edit] = $this->commitWhileWorkerWaits(
+            fn (): TestResponse => $this->withToken($bookingToken)
+                ->postJson('/api/appointments', ['doctor_slot_id' => $slot->getKey()])
+                ->assertCreated(),
+            $scheduleWorker,
+        );
+        $appointmentId = $booking->json('data.id');
+
+        self::assertSame(200, $edit['status']);
+        self::assertSame(60, $edit['body']['data']['slot_duration_minutes']);
+        self::assertNotNull($slot->refresh()->withdrawn_at);
+        self::assertFalse(DoctorSlot::query()
+            ->where('doctor_id', $slot->doctor_id)
+            ->whereNotNull('published_starts_at')
+            ->exists());
+        $this->assertDatabaseHas('appointments', [
+            'id' => $appointmentId,
+            'doctor_slot_id' => $slot->getKey(),
+            'booking_reference' => $booking->json('data.booking_reference'),
+            'status' => 'scheduled',
+        ]);
+        $this->assertDatabaseHas('slot_reservations', [
+            'appointment_id' => $appointmentId,
+            'doctor_slot_id' => $slot->getKey(),
+        ]);
+        $this->assertDatabaseCount('appointments', 1);
+        $this->assertDatabaseCount('slot_reservations', 1);
+        $this->assertDatabaseCount('notifications', 1);
+        $this->assertDatabaseCount('jobs', 1);
+    }
+
+    /** @return array{start_time: string, end_time: string, slot_duration_minutes: int} */
+    private function replacementWindow(DoctorSlot $slot): array
+    {
+        $start = $slot->starts_at->addMinutes(15);
+
+        return [
+            'start_time' => $start->format('H:i'),
+            'end_time' => $start->addHour()->format('H:i'),
+            'slot_duration_minutes' => 60,
+        ];
+    }
+
+    /**
+     * @param Closure(): TestResponse $firstRequest
+     * @return array{TestResponse, array{status: int, body: array<string, mixed>}}
+     */
+    private function commitWhileWorkerWaits(Closure $firstRequest, Process $worker): array
+    {
+        try {
+            $firstResponse = DB::transaction(function () use ($firstRequest, $worker): TestResponse {
+                $response = $firstRequest();
+
+                // Keep the doctor's lock until the other request reaches the same lock.
+                $worker->start();
+                $this->waitForDoctorLock($worker);
+
+                return $response;
+            });
+
+            return [$firstResponse, $this->workerResponse($worker)];
+        } finally {
+            $worker->stop(1);
+        }
+    }
+
     /**
      * @param list<Process> $workers
      * @return list<array{status: int, body: array<string, mixed>}>
@@ -156,7 +270,7 @@ class ConcurrentAppointmentBookingTest extends TestCase
                 }
             });
 
-            return array_map($this->appointmentResult(...), $workers);
+            return array_map($this->workerResponse(...), $workers);
         } finally {
             foreach ($workers as $worker) {
                 $worker->stop(1);
@@ -172,17 +286,19 @@ class ConcurrentAppointmentBookingTest extends TestCase
         self::assertTrue($reachedLock, 'An appointment worker did not reach the doctor lock.');
     }
 
-    private function appointmentWorker(DoctorSlot $slot, User $patient, ?Appointment $appointment = null): Process
+    /** @param array<string, mixed> $payload */
+    private function requestWorker(User $user, string $method, string $path, array $payload): Process
     {
         $database = DB::connection()->getConfig();
-        $command = [PHP_BINARY, base_path('tests/Support/booking-request-worker.php'), (string) $slot->getKey()];
-
-        if ($appointment !== null) {
-            $command[] = (string) $appointment->getKey();
-        }
+        $input = json_encode([
+            'method' => $method,
+            'path' => $path,
+            'payload' => $payload,
+            'token' => $user->createToken('concurrent-appointment')->plainTextToken,
+        ], JSON_THROW_ON_ERROR);
 
         return new Process(
-            $command,
+            [PHP_BINARY, base_path('tests/Support/appointment-request-worker.php')],
             base_path(),
             [
                 'APP_ENV' => 'testing',
@@ -201,13 +317,13 @@ class ConcurrentAppointmentBookingTest extends TestCase
                 'DB_QUEUE_TABLE' => 'jobs',
                 'SESSION_DRIVER' => 'array',
             ],
-            $patient->createToken('concurrent-booking')->plainTextToken,
+            $input,
             30,
         );
     }
 
     /** @return array{status: int, body: array<string, mixed>} */
-    private function appointmentResult(Process $worker): array
+    private function workerResponse(Process $worker): array
     {
         self::assertSame(0, $worker->wait(), 'An appointment worker exited unsuccessfully.');
 
