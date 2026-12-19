@@ -26,7 +26,7 @@ class AuthTokenTest extends TestCase
             'password' => 'appointment-demo-password',
         ])->assertOk()
             ->assertJsonPath('data.token_type', 'Bearer')
-            ->assertJsonStructure(['data' => ['token', 'expires_at']]);
+            ->assertExactJsonStructure(['data' => ['token', 'token_type', 'expires_at']]);
 
         self::assertStringContainsString('no-store', $login->headers->get('Cache-Control', ''));
 
@@ -66,6 +66,7 @@ class AuthTokenTest extends TestCase
     {
         $this->postJson('/api/login', ['email' => 'not-an-email'])
             ->assertUnprocessable()
+            ->assertExactJsonStructure(['message', 'errors' => ['email', 'password']])
             ->assertJsonValidationErrors(['email', 'password']);
 
         $this->assertDatabaseCount('personal_access_tokens', 0);
