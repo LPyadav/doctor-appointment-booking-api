@@ -1,0 +1,31 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Http\Controllers;
+
+use App\Http\Requests\BookAppointmentRequest;
+use App\Http\Resources\AppointmentResource;
+use App\Http\Responses\ApiResponse;
+use App\Models\User;
+use App\Services\AppointmentService;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Response;
+
+class AppointmentController extends Controller
+{
+    public function __construct(
+        private readonly AppointmentService $appointments,
+        private readonly ApiResponse $responses,
+    ) {
+    }
+
+    public function store(BookAppointmentRequest $request): JsonResponse
+    {
+        /** @var User $patient */
+        $patient = $request->user();
+        $appointment = $this->appointments->book($patient, (int) $request->validated('doctor_slot_id'));
+
+        return $this->responses->success(new AppointmentResource($appointment), status: Response::HTTP_CREATED);
+    }
+}

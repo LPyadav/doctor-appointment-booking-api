@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Http\Controllers\AppointmentController;
 use App\Http\Controllers\AuthenticatedUserController;
 use App\Http\Controllers\AuthTokenController;
 use App\Http\Controllers\DoctorAvailabilityController;
@@ -20,4 +21,5 @@ Route::middleware('auth:sanctum')->group(function (): void {
     Route::get('/doctors/{doctor}/slots', [DoctorSlotController::class, 'index'])
         ->whereNumber('doctor')
         ->name('doctors.slots.index');
+    Route::post('/appointments', [AppointmentController::class, 'store'])->name('appointments.store');
 });

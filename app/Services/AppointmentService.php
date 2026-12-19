@@ -1,0 +1,53 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Services;
+
+use App\Enums\UserRole;
+use App\Exceptions\AppointmentSlotUnavailableException;
+use App\Models\Appointment;
+use App\Models\DoctorSlot;
+use App\Models\User;
+use Carbon\CarbonImmutable;
+use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Support\Facades\DB;
+
+final class AppointmentService
+{
+    public function book(User $patient, int $slotId): Appointment
+    {
+        $doctorId = DoctorSlot::query()->findOrFail($slotId, ['doctor_id'])->doctor_id;
+
+        return DB::transaction(function () use ($patient, $slotId, $doctorId): Appointment {
+            // Schedule edits and booking take locks in the same order.
+            User::query()
+                ->where('role', UserRole::Doctor)
+                ->lockForUpdate()
+                ->findOrFail($doctorId, ['id']);
+
+            $slot = DoctorSlot::query()
+                ->where('doctor_id', $doctorId)
+                ->lockForUpdate()
+                ->findOrFail($slotId);
+
+            if ($slot->withdrawn_at !== null || $slot->starts_at->lte(CarbonImmutable::now('UTC'))) {
+                throw new AppointmentSlotUnavailableException();
+            }
+
+            if ($slot->reservation()->exists()) {
+                throw new AppointmentSlotUnavailableException();
+            }
+
+            $appointment = $patient->appointments()->create(['doctor_slot_id' => $slot->getKey()]);
+
+            try {
+                $appointment->reservation()->create(['doctor_slot_id' => $slot->getKey()]);
+            } catch (UniqueConstraintViolationException $exception) {
+                throw new AppointmentSlotUnavailableException(previous: $exception);
+            }
+
+            return $appointment->setRelation('slot', $slot);
+        }, attempts: 3);
+    }
+}

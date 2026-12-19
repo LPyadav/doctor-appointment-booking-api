@@ -49,6 +49,12 @@ Schedule saves lock the doctor and reconcile affected slots in ascending ID orde
 
 The API uses `401` for missing or invalid credentials, `403` for a caller with the wrong role, `404` for an unknown doctor, and `422` for invalid input. A pre-existing schedule with multiple windows on the requested date or a cross-date window returns `409` so the dated save preserves that schedule.
 
+## Book an appointment
+
+A signed-in patient submits `doctor_slot_id` as JSON to `POST /api/appointments`. The `201` response includes the booking reference, doctor, slot, UTC start and end times, and the appointment's `scheduled` status. The patient comes from the authenticated account.
+
+The booking transaction locks the doctor before the slot, then rechecks publication, start time, and the current reservation. It saves the appointment and reservation together. A withdrawn, started, or reserved slot returns `409`. A missing, malformed, or unknown slot ID returns `422`.
+
 ## Database design
 
 - Doctor availability stores a dated window and a configurable duration. Slots belong to the same doctor as their availability window. The application and MySQL sessions use UTC.
@@ -66,6 +72,6 @@ For MySQL integration testing, create a **dedicated test database**. Set `DB_CON
 
 ## Implementation order
 
-The first pass includes Sanctum authentication, dated availability and slot listing. Appointment authorization, booking, cancellation, rescheduling and queued confirmation follow. Weekly hours, breaks, date overrides and rolling generation are the second pass.
+The first pass includes Sanctum authentication, dated availability, slot listing and patient-authorized booking. Cancellation, rescheduling and queued confirmation follow. Weekly hours, breaks, date overrides and rolling generation are the second pass.
 
-For the assessment target of 200 doctors and 10,000 bookings per day, the design uses indexed doctor/date queries and unique reservation keys. Later stories will verify booking contention with concurrent MySQL requests and keep email delivery outside the request transaction.
+For the assessment target of 200 doctors and 10,000 bookings per day, the design uses indexed doctor/date queries and unique reservation keys. The MySQL suite sends two concurrent requests for the same slot and checks that exactly one booking and reservation are saved. A later story will keep email delivery outside the booking transaction.
