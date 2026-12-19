@@ -195,6 +195,8 @@ $slotsAfterCancel | Format-Table id, starts_at -AutoSize
 | `POST /api/login` | Public | `200` with `data.token`, `data.token_type` and `data.expires_at` |
 | `GET /api/me` | Authenticated | `200` with account ID, name, email, and role |
 | `POST /api/logout` | Authenticated | `204` after revoking the token used for the request |
+| `GET /api/me/availability` | Doctor | `200` with their saved weekly schedule, or `404` if they have yet to save one |
+| `PUT /api/me/availability` | Doctor | `200` with the saved weekly schedule |
 | `PUT /api/me/availability/dates/{date}` | Doctor | `200` with the saved window |
 | `GET /api/doctors/{doctor}/slots?date=YYYY-MM-DD` | Patient | `200` with up to 50 available future slots per page, ordered by start time |
 | `POST /api/appointments` | Patient | `201` with the booking created using `doctor_slot_id` |
@@ -215,8 +217,33 @@ $slotsAfterCancel | Format-Table id, starts_at -AutoSize
 ### Availability and appointment changes
 
 - A doctor sets one window per UTC date. Use `HH:mm` and a slot duration in minutes that fits inside the window. The API publishes only complete slots with future start times. Omit the date filter to list all upcoming slots.
-- The app, MySQL sessions, and API timestamps use UTC. Weekly hours, breaks, and rolling slot generation are planned extensions.
+- Dated availability, appointment timestamps, and MySQL sessions use UTC.
 - The patient who owns an appointment can cancel or reschedule it strictly before its start. There is no minimum notice. Cancel with a non-blank reason of up to 500 characters. To switch doctors, cancel the original appointment and book again.
+
+### Weekly availability
+
+Use `GET /api/me/availability` to load the signed-in doctor's weekly template before editing it. The response uses the same format as `PUT`. A `404` means the doctor can start with a blank form.
+
+The doctor replaces their weekly template with `PUT /api/me/availability`. Send an IANA `timezone`, an optional `slot_duration_minutes` that defaults to 60, and `days` keyed by weekday from `monday` through `sunday`. Each day can contain several non-overlapping working windows. Set a day to an empty list or omit it to mark it as closed.
+
+```json
+{
+  "timezone": "Asia/Kolkata",
+  "days": {
+    "sunday": [
+      {
+        "start_time": "10:00",
+        "end_time": "17:00",
+        "breaks": [
+          { "start_time": "13:00", "end_time": "14:00", "label": "Lunch" }
+        ]
+      }
+    ]
+  }
+}
+```
+
+Breaks use local `HH:mm` times and must fit inside their working window without overlapping. The dated availability endpoint still publishes bookable slots. Automatic slot generation from weekly templates is a separate step.
 
 ### Preventing double booking
 

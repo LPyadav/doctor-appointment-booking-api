@@ -5,11 +5,15 @@ declare(strict_types=1);
 namespace App\Http\Controllers;
 
 use App\Http\Requests\UpdateDatedAvailabilityRequest;
+use App\Http\Requests\UpdateWeeklyAvailabilityRequest;
 use App\Http\Resources\DoctorAvailabilityResource;
+use App\Http\Resources\DoctorWeeklyAvailabilityResource;
 use App\Http\Responses\ApiResponse;
 use App\Models\User;
 use App\Services\DoctorAvailabilityService;
+use App\Services\DoctorWeeklyAvailabilityService;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 
 class DoctorAvailabilityController extends Controller
@@ -33,5 +37,30 @@ class DoctorAvailabilityController extends Controller
         );
 
         return $this->responses->success(new DoctorAvailabilityResource($availability), status: Response::HTTP_OK);
+    }
+
+    public function showWeekly(Request $request, DoctorWeeklyAvailabilityService $availability): JsonResponse
+    {
+        /** @var User $doctor */
+        $doctor = $request->user();
+        $schedule = $availability->getForDoctor($doctor);
+
+        return $this->responses->success(new DoctorWeeklyAvailabilityResource($schedule), status: Response::HTTP_OK);
+    }
+
+    public function updateWeekly(
+        UpdateWeeklyAvailabilityRequest $request,
+        DoctorWeeklyAvailabilityService $availability,
+    ): JsonResponse {
+        /** @var User $doctor */
+        $doctor = $request->user();
+        $schedule = $availability->replace(
+            $doctor,
+            $request->validated('timezone'),
+            (int) $request->validated('slot_duration_minutes', 60),
+            $request->validated('days'),
+        );
+
+        return $this->responses->success(new DoctorWeeklyAvailabilityResource($schedule), status: Response::HTTP_OK);
     }
 }
