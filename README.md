@@ -55,6 +55,14 @@ A signed-in patient submits `doctor_slot_id` as JSON to `POST /api/appointments`
 
 The booking transaction locks the doctor before the slot, then rechecks publication, start time, and the current reservation. It saves the appointment and reservation together. A withdrawn, started, or reserved slot returns `409`. A missing, malformed, or unknown slot ID returns `422`.
 
+## Cancel an appointment
+
+The patient who owns the appointment sends a non-blank `reason` of up to 500 characters to `POST /api/appointments/{appointment}/cancel`. Cancellation is allowed strictly before the appointment's start time. The `200` response preserves the booking reference and includes `cancelled` status, the UTC cancellation time, and the saved reason.
+
+Cancellation locks the doctor, appointment, and affected slots in ascending slot ID order. It saves the cancellation and releases the reservation in one transaction. The current schedule determines which intervals become bookable again. A withdrawn slot ID stays withdrawn. When its time is eligible again, the schedule publishes a new slot ID.
+
+The API returns `403` for a caller who cannot cancel the appointment, `404` for an unknown appointment, `422` for an invalid reason, and `409` for a started, previously cancelled, or otherwise inconsistent booking.
+
 ## Booking confirmation
 
 The booking transaction saves a pending confirmation notification alongside the appointment and reservation. The notification stores the booking reference, doctor, and UTC slot times. After the booking commits, a separate transaction clears the pending flag and writes the email job to the database queue. An enqueue failure rolls back that handoff and leaves the booking successful. The pending record can be retried, and each notification is handed off to the queue once. A rolled-back or rejected booking leaves no confirmation job.
@@ -78,6 +86,6 @@ For MySQL integration testing, create a **dedicated test database**. Set `DB_CON
 
 ## Implementation order
 
-The first pass includes Sanctum authentication, dated availability, slot listing, patient-authorized booking, and queued confirmation. Cancellation and rescheduling follow. Weekly hours, breaks, date overrides and rolling generation are the second pass.
+The first pass includes Sanctum authentication, dated availability, slot listing, patient-authorized booking, queued confirmation, and cancellation. Rescheduling follows. Weekly hours, breaks, date overrides and rolling generation are the second pass.
 
 For the assessment target of 200 doctors and 10,000 bookings per day, the design uses indexed doctor/date queries and unique reservation keys. The MySQL suite sends two concurrent requests for the same slot and checks that exactly one booking, reservation, and confirmation are saved. Queue workers handle email delivery after the booking commits.
