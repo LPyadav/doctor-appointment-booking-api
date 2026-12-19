@@ -1,6 +1,6 @@
 # Doctor Appointment Booking API
 
-Laravel REST API assessment for doctor availability and patient appointments. Epic 1 establishes a reproducible application and MySQL schema.
+Laravel REST API assessment for doctor availability and patient appointments. The application includes a MySQL schema and Sanctum authentication for seeded doctor and patient accounts.
 
 ## Local setup
 
@@ -22,7 +22,19 @@ The local seeder creates one doctor, two patients and four 60-minute slots from 
 | `patient@appointments.test` | Patient |
 | `second.patient@appointments.test` | Patient |
 
-The local demo password is `appointment-demo-password`. Sanctum login and protected appointment endpoints are later stories.
+The local demo password is `appointment-demo-password`.
+
+## Authentication
+
+Send `email` and `password` as JSON to `POST /api/login`. The response returns `data.token`, `data.token_type`, and `data.expires_at`. Use the token in the `Authorization: Bearer <token>` header on protected requests.
+
+| Method and path | Success | Behavior |
+| --- | --- | --- |
+| `POST /api/login` | `200` | Issue a token valid for 24 hours. Login is limited to 10 requests per minute per IP. |
+| `GET /api/me` | `200` | Return the authenticated account's ID, name, email, and assigned role. |
+| `POST /api/logout` | `204` | Revoke the token supplied in the request. |
+
+Invalid credentials and missing, invalid, expired, or revoked tokens return `401`. Malformed login input returns `422` and requests above the login limit return `429`. Account roles come from the database. The assessment uses seeded accounts for sign-in.
 
 ## Database design
 
@@ -34,12 +46,12 @@ The local demo password is `appointment-demo-password`. Sanctum login and protec
 
 ## Verification
 
-Run `composer check` before committing each story. It validates the Composer lockfile and PSR-4 class paths, checks PSR-12 formatting with Pint, and runs PHPUnit. Tests cover application boot, demo data, booking-reference uniqueness, reservation constraints, releasing a slot and rollback of a conflicting slot move.
+Run `composer check` before committing each story. It validates the Composer lockfile and PSR-4 class paths, checks PSR-12 formatting with Pint, and runs PHPUnit. Tests cover application boot, demo data, token authentication, booking integrity, releasing a slot and rollback of a conflicting slot move.
 
 For MySQL integration testing, create a **dedicated test database**. Set `DB_CONNECTION=mysql`, `DB_DATABASE` and the test database credentials in the shell, then run `php artisan test`. The test suite recreates tables in the selected database.
 
 ## Implementation order
 
-The first pass adds Sanctum, dated availability, slot listing, booking, cancellation, rescheduling and queued confirmation. Weekly hours, breaks, date overrides and rolling generation follow in the second pass.
+The first pass includes Sanctum authentication. Dated availability, slot listing, appointment authorization, booking, cancellation, rescheduling and queued confirmation follow. Weekly hours, breaks, date overrides and rolling generation are the second pass.
 
 For the assessment target of 200 doctors and 10,000 bookings per day, the design uses indexed doctor/date queries and unique reservation keys. Later stories will verify booking contention with concurrent MySQL requests and keep email delivery outside the request transaction.
