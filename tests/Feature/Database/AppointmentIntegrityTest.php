@@ -95,7 +95,7 @@ class AppointmentIntegrityTest extends TestCase
         self::assertContains(['appointment_id'], $uniqueColumns);
     }
 
-    public function test_slots_cannot_duplicate_a_doctors_start_time(): void
+    public function test_published_slots_cannot_duplicate_a_doctors_start_time(): void
     {
         [$slot] = $this->slots();
 
@@ -106,6 +106,23 @@ class AppointmentIntegrityTest extends TestCase
             'starts_at' => $slot->starts_at,
             'ends_at' => $slot->ends_at,
         ]);
+    }
+
+    public function test_a_withdrawn_slot_can_keep_its_id_when_a_replacement_uses_the_same_start_time(): void
+    {
+        [$slot] = $this->slots();
+        $slot->withdrawn_at = now();
+        $slot->save();
+
+        $replacement = $slot->availability->slots()->create([
+            'doctor_id' => $slot->doctor_id,
+            'starts_at' => $slot->starts_at,
+            'ends_at' => $slot->ends_at,
+        ]);
+
+        self::assertNotSame($slot->getKey(), $replacement->getKey());
+        self::assertNull($slot->refresh()->published_starts_at);
+        self::assertNotNull($replacement->refresh()->published_starts_at);
     }
 
     public function test_a_slot_cannot_use_another_doctors_availability(): void

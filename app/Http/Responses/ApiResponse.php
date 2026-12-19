@@ -19,11 +19,15 @@ final class ApiResponse
      * @param  array<string, mixed>|JsonResource  $data
      * @param  array<string, string>  $headers
      */
-    public function success(array|JsonResource $data, array $headers = []): JsonResponse
+    public function success(array|JsonResource $data, array $headers = [], ?int $status = null): JsonResponse
     {
         $response = $data instanceof JsonResource
             ? $data->response()
             : $this->responseFactory->json(['data' => $data]);
+
+        if ($status !== null) {
+            $response->setStatusCode($status);
+        }
 
         return $response->withHeaders($headers);
     }

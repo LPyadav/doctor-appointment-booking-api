@@ -36,9 +36,23 @@ Send `email` and `password` as JSON to `POST /api/login`. The response returns `
 
 Invalid credentials and missing, invalid, expired, or revoked tokens return `401`. Malformed login input returns `422` and requests above the login limit return `429`. Account roles come from the database. The assessment uses seeded accounts for sign-in.
 
+## Dated doctor availability
+
+| Method and path | Role | Success |
+| --- | --- | --- |
+| `PUT /api/me/availability/dates/{date}` | Doctor | `200` with the saved window |
+| `GET /api/doctors/{doctor}/slots?date=YYYY-MM-DD` | Patient | `200` with available slots in start order, 50 per page |
+
+Send `start_time` and `end_time` in `HH:mm` format and `slot_duration_minutes` as a positive integer. The date in the URL is a UTC date and must be today or later. Each doctor can save one same-day window per date. A window can start earlier today, but only complete slots starting strictly in the future are published. Slot timestamps are returned as ISO 8601 with a UTC offset. Omit the listing's `date` filter to browse all upcoming slots.
+
+Schedule saves lock the doctor and reconcile affected slots in ascending ID order in one transaction. Repeating a save preserves IDs for unchanged slots. Changed or removed slots are withdrawn, and an active reservation blocks any overlapping replacement. Existing appointments keep their original slot and booking reference. The published-start index allows a replacement at the same start time without reactivating a withdrawn ID.
+
+The API uses `401` for missing or invalid credentials, `403` for a caller with the wrong role, `404` for an unknown doctor, and `422` for invalid input. A pre-existing schedule with multiple windows on the requested date or a cross-date window returns `409` so the dated save preserves that schedule.
+
 ## Database design
 
 - Doctor availability stores a dated window and a configurable duration. Slots belong to the same doctor as their availability window. The application and MySQL sessions use UTC.
+- The slot publication migration preserves withdrawn rows. A rollback can restore the old unique doctor/start index while historical starts remain unique. Once a replacement shares a historical start, the rollback stops before dropping publication data.
 - An appointment has an internal ID and a unique ULID booking reference. Cancellation can retain its status, timestamp and reason after releasing the slot.
 - `slot_reservations` stores current occupancy. Separate unique indexes on `doctor_slot_id` and `appointment_id` enforce one active reservation per slot and per appointment.
 - A composite foreign key ties a reservation to its appointment's current slot. Its update cascade moves the reservation with the appointment and lets the target uniqueness constraint reject conflicts.
@@ -52,6 +66,6 @@ For MySQL integration testing, create a **dedicated test database**. Set `DB_CON
 
 ## Implementation order
 
-The first pass includes Sanctum authentication. Dated availability, slot listing, appointment authorization, booking, cancellation, rescheduling and queued confirmation follow. Weekly hours, breaks, date overrides and rolling generation are the second pass.
+The first pass includes Sanctum authentication, dated availability and slot listing. Appointment authorization, booking, cancellation, rescheduling and queued confirmation follow. Weekly hours, breaks, date overrides and rolling generation are the second pass.
 
 For the assessment target of 200 doctors and 10,000 bookings per day, the design uses indexed doctor/date queries and unique reservation keys. Later stories will verify booking contention with concurrent MySQL requests and keep email delivery outside the request transaction.
