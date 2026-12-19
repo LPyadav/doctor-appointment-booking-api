@@ -33,6 +33,12 @@
         }
     },
     "scripts": {
+        "check": [
+            "@composer validate --no-check-publish",
+            "@composer dump-autoload --optimize --strict-psr --no-scripts",
+            "@lint",
+            "@test"
+        ],
         "lint": "pint --test",
         "test": [
             "@php artisan config:clear --ansi @no_additional_args",

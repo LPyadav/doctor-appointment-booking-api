@@ -4,7 +4,7 @@ Laravel REST API assessment for doctor availability and patient appointments. Ep
 
 ## Local setup
 
-Requirements are PHP 8.3 or later, Composer 2, and MySQL with PDO MySQL enabled. The default fast test suite also uses PDO SQLite.
+Requirements are PHP 8.3 or later, Composer 2.8 or later, and MySQL with PDO MySQL enabled. The default fast test suite also uses PDO SQLite.
 
 1. Create a local MySQL database named `doctor_appointment_booking` and grant a local database user access to it.
 2. Run `composer install`.
@@ -34,7 +34,7 @@ The local demo password is `appointment-demo-password`. Sanctum login and protec
 
 ## Verification
 
-Run `composer lint` and `composer test`. Tests cover application boot, demo data, booking-reference uniqueness, reservation constraints, releasing a slot and rollback of a conflicting slot move.
+Run `composer check` before committing each story. It validates the Composer lockfile and PSR-4 class paths, checks PSR-12 formatting with Pint, and runs PHPUnit. Tests cover application boot, demo data, booking-reference uniqueness, reservation constraints, releasing a slot and rollback of a conflicting slot move.
 
 For MySQL integration testing, create a **dedicated test database**. Set `DB_CONNECTION=mysql`, `DB_DATABASE` and the test database credentials in the shell, then run `php artisan test`. The test suite recreates tables in the selected database.
 
