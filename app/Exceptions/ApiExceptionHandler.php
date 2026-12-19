@@ -28,5 +28,13 @@ final class ApiExceptionHandler
                 'The existing schedule spans multiple windows or dates.',
             ),
         );
+
+        $exceptions->map(
+            AppointmentSlotUnavailableException::class,
+            static fn (AppointmentSlotUnavailableException $exception): ConflictHttpException => new ConflictHttpException(
+                'This slot is no longer available. Refresh the available slots and try again.',
+                $exception,
+            ),
+        );
     }
 }
