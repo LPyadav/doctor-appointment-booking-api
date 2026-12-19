@@ -25,6 +25,7 @@ class DemoAppointmentSeeder extends Seeder
 
         DB::transaction(function (): void {
             $doctor = $this->seedUser('Dr. Avery Morgan', 'doctor@appointments.test', UserRole::Doctor);
+            $doctor = User::query()->lockForUpdate()->findOrFail($doctor->getKey());
             $this->seedUser('Jamie Patel', 'patient@appointments.test', UserRole::Patient);
             $this->seedUser('Taylor Singh', 'second.patient@appointments.test', UserRole::Patient);
 
@@ -32,7 +33,8 @@ class DemoAppointmentSeeder extends Seeder
             $availabilityAlreadyExists = $doctor->availabilities()
                 ->where('starts_at', '<', $dayStartsAt->addDay())
                 ->where('ends_at', '>', $dayStartsAt)
-                ->exists();
+                ->lockForUpdate()
+                ->first(['id']) !== null;
 
             if ($availabilityAlreadyExists) {
                 return;

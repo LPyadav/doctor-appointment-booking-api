@@ -7,6 +7,7 @@ namespace App\Exceptions;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Http\Request;
+use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 
 final class ApiExceptionHandler
 {
@@ -19,6 +20,13 @@ final class ApiExceptionHandler
         $exceptions->map(
             InvalidCredentialsException::class,
             static fn (): AuthenticationException => new AuthenticationException('Invalid email or password.'),
+        );
+
+        $exceptions->map(
+            DatedAvailabilityConflictException::class,
+            static fn (): ConflictHttpException => new ConflictHttpException(
+                'The existing schedule spans multiple windows or dates.',
+            ),
         );
     }
 }
