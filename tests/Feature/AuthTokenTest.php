@@ -49,12 +49,12 @@ class AuthTokenTest extends TestCase
         ];
     }
 
-    public function test_failed_login_does_not_reveal_whether_the_account_exists(): void
+    public function test_invalid_credentials_return_the_same_json_error_without_an_accept_header(): void
     {
         $user = User::factory()->create();
 
         foreach ([$user->email, 'unknown@appointments.test'] as $email) {
-            $this->postJson('/api/login', ['email' => $email, 'password' => 'incorrect'])
+            $this->post('/api/login', ['email' => $email, 'password' => 'incorrect'])
                 ->assertUnauthorized()
                 ->assertExactJson(['message' => 'Invalid email or password.']);
         }
