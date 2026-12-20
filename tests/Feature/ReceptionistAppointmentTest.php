@@ -73,7 +73,7 @@ class ReceptionistAppointmentTest extends TestCase
         $this->assertDatabaseMissing('slot_reservations', ['appointment_id' => $appointment->id]);
     }
 
-    public function test_guest_and_patient_accounts_cannot_use_the_receptionist_booking_reads(): void
+    public function test_booking_reads_require_authentication_and_are_available_to_the_patient_owner(): void
     {
         $appointment = $this->bookingFor(User::factory()->doctor()->create());
         $path = "/api/appointments/{$appointment->id}";
@@ -82,8 +82,8 @@ class ReceptionistAppointmentTest extends TestCase
         $this->getJson($path)->assertUnauthorized();
 
         $this->useToken($appointment->patient->createToken('patient')->plainTextToken);
-        $this->getJson('/api/appointments')->assertForbidden();
-        $this->getJson($path)->assertForbidden();
+        $this->getJson('/api/appointments')->assertOk()->assertJsonPath('data.0.id', $appointment->id);
+        $this->getJson($path)->assertOk()->assertJsonPath('data.id', $appointment->id);
     }
 
     public function test_a_receptionist_cannot_edit_another_doctors_booking_or_reschedule_to_another_doctor(): void
@@ -141,7 +141,7 @@ class ReceptionistAppointmentTest extends TestCase
         self::assertSame(AppointmentStatus::Scheduled, $appointment->refresh()->status);
     }
 
-    public function test_a_receptionist_cannot_create_bookings_or_edit_a_doctors_availability(): void
+    public function test_a_receptionist_must_identify_a_patient_and_cannot_edit_a_doctors_availability(): void
     {
         $doctor = User::factory()->doctor()->create();
         $receptionist = User::factory()->receptionist()->create();
@@ -151,7 +151,8 @@ class ReceptionistAppointmentTest extends TestCase
         $date = $target->starts_at->toDateString();
 
         $this->useToken($receptionist->createToken('receptionist')->plainTextToken);
-        $this->postJson('/api/appointments', ['doctor_slot_id' => $target->id])->assertForbidden();
+        $this->postJson('/api/appointments', ['doctor_slot_id' => $target->id])
+            ->assertUnprocessable()->assertJsonValidationErrors('patient_id');
         $this->putJson('/api/me/availability', ['timezone' => 'UTC', 'days' => []])->assertForbidden();
         $this->putJson("/api/me/availability/dates/{$date}", [
             'start_time' => '10:00',

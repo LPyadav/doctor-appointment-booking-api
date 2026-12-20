@@ -88,10 +88,13 @@ class AppointmentWorkflowTest extends TestCase
             'cancellation_reason' => 'Plans changed.',
         ]);
         $this->assertDatabaseCount('slot_reservations', 0);
-        $this->assertDatabaseCount('notifications', 1);
+        $this->assertDatabaseCount('notifications', 3);
+        $this->assertDatabaseCount('jobs', 2);
+        $this->artisan('queue:work', ['connection' => 'database', '--once' => true])->assertSuccessful();
+        $this->artisan('queue:work', ['connection' => 'database', '--once' => true])->assertSuccessful();
         $this->assertDatabaseCount('jobs', 0);
         $this->assertDatabaseCount('failed_jobs', 0);
-        Mail::assertSentCount(1);
+        Mail::assertSentCount(2);
     }
 
     public function test_a_patient_must_cancel_and_rebook_to_change_doctors(): void
@@ -132,8 +135,8 @@ class AppointmentWorkflowTest extends TestCase
         self::assertSame([], $this->availableSlotIds($secondDoctor));
         $this->assertDatabaseCount('appointments', 2);
         $this->assertDatabaseCount('slot_reservations', 1);
-        $this->assertDatabaseCount('notifications', 2);
-        $this->assertDatabaseCount('jobs', 2);
+        $this->assertDatabaseCount('notifications', 3);
+        $this->assertDatabaseCount('jobs', 3);
     }
 
     private function publishAvailability(User $doctor, string $end = '12:00'): void

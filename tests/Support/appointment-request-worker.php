@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Enums\UserRole;
 use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -14,14 +15,24 @@ $app = require dirname(__DIR__, 2).'/bootstrap/app.php';
 $kernel = $app->make(Kernel::class);
 $kernel->bootstrap();
 
-DB::connection()->beforeExecuting(static function (string $query): void {
-    if (str_contains($query, 'users') && str_ends_with($query, 'for update')) {
-        fwrite(STDOUT, "doctor-lock-ready\n");
-        fflush(STDOUT);
+/** @var array{method: string, path: string, payload: array<string, mixed>, token: string, patient_lock_id: int|null} $input */
+$input = json_decode(stream_get_contents(STDIN), true, flags: JSON_THROW_ON_ERROR);
+$patientLockId = $input['patient_lock_id'];
+
+DB::connection()->beforeExecuting(static function (string $query, array $bindings) use ($patientLockId): void {
+    if (!str_contains($query, 'users') || !str_ends_with($query, 'for update')) {
+        return;
     }
+
+    if ($patientLockId !== null
+        && (!in_array(UserRole::Patient->value, $bindings, true) || !in_array($patientLockId, $bindings, true))) {
+        return;
+    }
+
+    fwrite(STDOUT, $patientLockId === null ? "doctor-lock-ready\n" : "patient-lock-ready\n");
+    fflush(STDOUT);
 });
 
-$input = json_decode(stream_get_contents(STDIN), true, flags: JSON_THROW_ON_ERROR);
 $request = Request::create($input['path'], $input['method'], server: [
     'CONTENT_TYPE' => 'application/json',
     'HTTP_ACCEPT' => 'application/json',

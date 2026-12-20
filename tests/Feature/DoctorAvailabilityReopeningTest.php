@@ -44,8 +44,8 @@ class DoctorAvailabilityReopeningTest extends TestCase
         $this->authenticate($doctor);
 
         $this->getJson(self::CLOSURES_URL)->assertOk()->assertJsonCount(0, 'data');
-        $this->putJson(self::CLOSURES_URL.'/2030-01-09')->assertOk();
-        $this->putJson(self::CLOSURE_URL)->assertOk();
+        $this->putJson(self::CLOSURES_URL.'/2030-01-09')->assertCreated();
+        $this->putJson(self::CLOSURE_URL)->assertCreated();
 
         $this->getJson(self::CLOSURES_URL.'?doctor_id='.$otherClosure->doctor_id)
             ->assertOk()
@@ -89,7 +89,7 @@ class DoctorAvailabilityReopeningTest extends TestCase
         $appointment = Appointment::factory()->for($booked, 'slot')->create();
         $reservation = SlotReservation::factory()->for($appointment)->create();
 
-        $this->putJson(self::CLOSURE_URL)->assertOk();
+        $this->putJson(self::CLOSURE_URL)->assertCreated();
         $this->deleteJson(self::CLOSURE_URL)->assertNoContent();
         $this->deleteJson(self::CLOSURE_URL)->assertNotFound();
         $this->getJson(self::CLOSURES_URL)->assertOk()->assertJsonCount(0, 'data');
@@ -128,7 +128,7 @@ class DoctorAvailabilityReopeningTest extends TestCase
         self::assertCount(3, $oldSlots);
 
         $this->authenticate($doctor);
-        $this->putJson(self::CLOSURE_URL)->assertOk();
+        $this->putJson(self::CLOSURE_URL)->assertCreated();
         $windows['sunday'][0]['breaks'] = [['start_time' => '07:00', 'end_time' => '08:00']];
         $this->putJson('/api/me/availability', ['timezone' => 'Asia/Kolkata', 'days' => $windows])->assertOk();
         $this->deleteJson(self::CLOSURE_URL)->assertNoContent();
@@ -145,7 +145,7 @@ class DoctorAvailabilityReopeningTest extends TestCase
         $schedule = DoctorWeeklyAvailability::factory()->create();
         $doctor = $schedule->doctor;
         $this->authenticate($doctor);
-        $this->putJson(self::CLOSURE_URL)->assertOk();
+        $this->putJson(self::CLOSURE_URL)->assertCreated();
         $this->putJson('/api/me/availability', [
             'timezone' => 'UTC',
             'days' => [
@@ -156,7 +156,7 @@ class DoctorAvailabilityReopeningTest extends TestCase
                 ],
             ],
         ])->assertOk();
-        $this->putJson(self::CLOSURES_URL.'/2030-01-05')->assertOk();
+        $this->putJson(self::CLOSURES_URL.'/2030-01-05')->assertCreated();
         $this->generateSundaySlots($doctor);
         $unaffected = $this->publishedSlots($doctor)->sole();
         self::assertSame('2030-01-06 20:00:00', $unaffected->starts_at->toDateTimeString());
@@ -181,7 +181,7 @@ class DoctorAvailabilityReopeningTest extends TestCase
         $this->authenticate($schedule->doctor);
         $path = self::CLOSURES_URL.'/'.$date;
 
-        $this->putJson($path)->assertOk();
+        $this->putJson($path)->assertCreated();
         $this->deleteJson($path)->assertNoContent();
 
         self::assertSame(['9999-12-31 01:00:00'], $this->slotStarts($this->publishedSlots($schedule->doctor)));
@@ -203,7 +203,7 @@ class DoctorAvailabilityReopeningTest extends TestCase
 
         $this->authenticate($doctor);
         $path = self::CLOSURES_URL.'/'.$closedDate;
-        $this->putJson($path)->assertOk()
+        $this->putJson($path)->assertCreated()
             ->assertJsonPath('data.starts_at', '9999-12-30T11:00:00+00:00')
             ->assertJsonPath('data.ends_at', '9999-12-31T11:00:00+00:00');
         $this->putJson('/api/me/availability', [
@@ -234,7 +234,7 @@ class DoctorAvailabilityReopeningTest extends TestCase
         $doctor = User::factory()->doctor()->create();
         $this->authenticate($doctor);
         $this->saveManualWindow();
-        $this->putJson(self::CLOSURE_URL)->assertOk();
+        $this->putJson(self::CLOSURE_URL)->assertCreated();
 
         $this->travelTo(CarbonImmutable::parse('2030-01-08 12:00:00', 'UTC'));
         $this->deleteJson(self::CLOSURE_URL)->assertNoContent();
@@ -249,7 +249,7 @@ class DoctorAvailabilityReopeningTest extends TestCase
         $doctor = User::factory()->doctor()->create();
         $this->authenticate($doctor);
         $this->saveManualWindow();
-        $closure = $this->putJson(self::CLOSURE_URL)->assertOk();
+        $closure = $this->putJson(self::CLOSURE_URL)->assertCreated();
 
         Exceptions::fake();
         DB::listen(static function (QueryExecuted $query): void {

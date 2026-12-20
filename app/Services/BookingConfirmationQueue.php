@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services;
 
+use App\Enums\AppointmentNotificationType;
 use App\Jobs\SendBookingConfirmation;
 use Illuminate\Notifications\DatabaseNotification;
 use Illuminate\Queue\DatabaseQueue;
@@ -20,7 +21,7 @@ final class BookingConfirmationQueue
     {
         try {
             $database = DB::connection();
-            $queue = Queue::connection('database');
+            $queue = Queue::connection(config('queue.appointment_outbox_connection', 'database'));
 
             if (!$queue instanceof DatabaseQueue || $queue->getDatabase() !== $database) {
                 throw new LogicException('Booking confirmations require the database queue to use the booking connection.');
@@ -29,8 +30,10 @@ final class BookingConfirmationQueue
             return $database->transaction(static function () use ($database, $queue, $notificationId): bool {
                 $claimed = $database->table('notifications')
                     ->where('id', $notificationId)
-                    ->where('type', SendBookingConfirmation::NOTIFICATION_TYPE)
+                    ->whereIn('type', array_column(AppointmentNotificationType::cases(), 'value'))
                     ->where('email_dispatch_pending', true)
+                    ->whereNull('email_processed_at')
+                    ->where(static fn ($query) => $query->whereNull('email_retry_at')->orWhere('email_retry_at', '<=', now()))
                     ->update(['email_dispatch_pending' => false, 'updated_at' => now()]);
 
                 if ($claimed === 0) {
@@ -52,8 +55,10 @@ final class BookingConfirmationQueue
     public function retryPending(): int
     {
         $pending = DatabaseNotification::query()
-            ->where('type', SendBookingConfirmation::NOTIFICATION_TYPE)
+            ->whereIn('type', array_column(AppointmentNotificationType::cases(), 'value'))
             ->where('email_dispatch_pending', true)
+            ->whereNull('email_processed_at')
+            ->where(static fn ($query) => $query->whereNull('email_retry_at')->orWhere('email_retry_at', '<=', now()))
             ->orderBy('created_at')
             ->orderBy('id')
             ->limit(self::RETRY_BATCH_SIZE)

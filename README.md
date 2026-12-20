@@ -1,6 +1,6 @@
 # Doctor Appointment Booking API
 
-A Laravel 13 JSON API for doctor availability, patient appointments, and queued booking confirmations. The local demo uses MySQL and seeded accounts that sign in through Laravel Sanctum.
+A Laravel 13 JSON API for doctor availability, appointments, and queued appointment emails. The local demo uses MySQL and seeded accounts that sign in through Laravel Sanctum.
 
 [Setup](#local-setup) · [API walkthrough](#api-walkthrough) · [Tests](#verification) · [Scaling](#performance-and-scaling)
 
@@ -163,7 +163,7 @@ php artisan queue:work database --queue=default --once
 Select-String -Path storage/logs/laravel.log -Pattern $bookingRef -SimpleMatch | Select-Object -ExpandProperty Line
 ```
 
-For continuous processing, run `php artisan queue:work database` and `php artisan schedule:work` in separate terminals. The scheduler retries pending queue handoffs every minute. For an immediate retry, run `php artisan booking:retry-confirmations`.
+For continuous processing, run `php artisan queue:work database` and `php artisan schedule:work` in separate terminals. The scheduler retries pending queue handoffs every minute. Run `php artisan booking:retry-confirmations` to process pending notifications whose retry time has arrived.
 
 ### 5. Move the appointment to the second slot
 
@@ -203,14 +203,18 @@ $slotsAfterCancel | Format-Table id, starts_at -AutoSize
 | `PUT /api/me/availability` | Doctor | `200` with the saved weekly schedule |
 | `PUT /api/me/availability/dates/{date}` | Doctor | `200` with the saved window |
 | `GET /api/me/availability/closures` | Doctor | `200` with up to 50 of their closures per page, sorted by date |
-| `PUT /api/me/availability/closures/{date}` | Doctor | `200` with the saved closure and its UTC boundaries |
+| `PUT /api/me/availability/closures/{date}` | Doctor | `201` for a new closure or `200` for an existing closure, with its UTC boundaries |
 | `DELETE /api/me/availability/closures/{date}` | Doctor | `204` after removing their closure |
-| `GET /api/doctors/{doctor}/slots?date=YYYY-MM-DD` | Patient or assigned receptionist | `200` with up to 50 available future slots per page, ordered by start time |
-| `GET /api/appointments` | Receptionist | `200` with up to 50 bookings per page across assigned doctors |
-| `GET /api/appointments/{appointment}` | Assigned receptionist | `200` with the booking details |
-| `POST /api/appointments` | Patient | `201` with the booking reference, booking type, and attendee details when applicable |
+| `GET /api/doctors` | Authenticated | `200` with doctor ID, name, and timezone. Patients see all doctors, doctors see their own entry, and receptionists see assigned doctors. |
+| `GET /api/doctors/{doctor}/slots?date=YYYY-MM-DD` | Patient or assigned receptionist | `200` with up to 50 available future slots per page. The date uses the doctor's timezone. |
+| `GET /api/appointments` | Patient, doctor, or receptionist | `200` with the patient's own bookings, the doctor's bookings, or bookings for the receptionist's assigned doctors |
+| `GET /api/appointments/{appointment}` | Appointment owner, treating doctor, or assigned receptionist | `200` with the booking details |
+| `POST /api/appointments` | Patient or assigned receptionist | `201` with the booking reference, booking type, and attendee details when applicable |
 | `POST /api/appointments/{appointment}/reschedule` | Appointment owner or assigned receptionist | `200` with the existing booking reference and the slot from `target_slot_id` |
 | `POST /api/appointments/{appointment}/cancel` | Appointment owner or assigned receptionist | `200` with the cancellation time and saved `reason` |
+| `PATCH /api/appointments/{appointment}/attendance` | Treating doctor or assigned receptionist | `200` after recording `completed` or `no_show` on an ended appointment |
+
+Filter appointment lists with `doctor_id`, `status`, `starts_from` (inclusive), and `starts_before` (exclusive). Use an ISO 8601 timestamp with an offset for time filters, such as `2030-01-06T09:00:00+05:30`. Use `sort=starts_at` or `sort=-starts_at` and `per_page=1` to `100` (default 50).
 
 | Error | When it occurs |
 | --- | --- |
@@ -219,7 +223,7 @@ $slotsAfterCancel | Format-Table id, starts_at -AutoSize
 | `404 Not Found` | The requested route or resource does not exist |
 | `409 Conflict` | The slot is taken, withdrawn, or has started. It also covers appointments that can no longer be changed or conflicting legacy availability. Refresh the slot list after a slot conflict. |
 | `422 Unprocessable Content` | Invalid input, an unknown slot ID, or a reschedule to the current slot or a different doctor |
-| `429 Too Many Requests` | The caller exceeds 10 login requests per minute per IP |
+| `429 Too Many Requests` | Login exceeds 10 requests per minute for the IP address or email address |
 
 ## Business rules and design decisions
 
@@ -240,13 +244,14 @@ To book for a family member or friend, send `booked_for: other` with the attende
 }
 ```
 
-The signed-in patient owns the booking and receives the confirmation. The attendee details are saved with the appointment and available to receptionists who have access to the booking. The migration blocks a schema downgrade while bookings for other people exist to preserve their attendee details.
+The patient account owns the booking and receives appointment emails. When a receptionist creates a booking, the supplied `patient_id` identifies that account. Attendee details are available to authorized appointment viewers. A patient can have only one overlapping self appointment, including across different doctors. Guest attendees are identified by the details the patient supplied, so the API does not infer a match between attendees of different bookings.
 
 ### Availability and appointment changes
 
-- A doctor sets one window per UTC date. Use `HH:mm` and a slot duration in minutes that fits inside the window. The API publishes only complete slots with future start times. Omit the date filter to list all upcoming slots.
-- Dated availability, appointment timestamps, and MySQL sessions use UTC.
+- A doctor sets one window per local date. The editor and slot date filter use the saved weekly timezone, with UTC as the default. Use `HH:mm` and a slot duration in minutes that fits inside the window. The editor rejects ambiguous or nonexistent times during daylight-saving transitions.
+- The API stores intervals and returns appointment timestamps in UTC. New dated overrides keep the UTC boundaries of the local day when saved. Legacy dated windows keep their UTC-day interpretation until edited. Omit the date filter to list all upcoming slots.
 - The patient who owns an appointment can cancel or reschedule it strictly before its start. There is no minimum notice. Cancel with a non-blank reason of up to 500 characters. To switch doctors, cancel the original appointment and book again.
+- After the appointment ends, the treating doctor or assigned receptionist can record attendance. The appointment record stays available in the list.
 
 ### Weekly availability
 
@@ -282,7 +287,7 @@ $localDate = '2030-01-06'
 php artisan availability:generate-weekly-slots $doctorId $localDate
 ```
 
-Generation anchors slots to each working window, skips overlaps with breaks or reservations, and publishes future slots in UTC. Slots with missing or ambiguous local times around daylight-saving changes are skipped. Repeat runs preserve eligible slot IDs. Manual dated availability takes precedence on the UTC dates it covers.
+Generation anchors slots to each working window, skips overlaps with breaks or reservations, and publishes future slots in UTC. Slots with missing or ambiguous local times around daylight-saving changes are skipped. Repeat runs preserve eligible slot IDs. Manual dated availability takes precedence for its saved day boundaries.
 
 Saving a changed weekly template withdraws generated slots that no longer fit and keeps confirmed appointments. The next scheduled run publishes revised slots. Run the command on demand to publish them earlier.
 
@@ -300,14 +305,14 @@ Reopening uses the saved UTC boundaries and the doctor's current availability. E
 
 The demo receptionist starts without doctor assignments. Sign in as the receptionist and use `GET /api/me` to find the account ID. With the doctor's token, send `PUT /api/me/receptionists/{receptionist}` with that ID and an empty body. The signed-in doctor determines the grant's scope. Each doctor manages their own grants, so the same receptionist can work for more than one doctor.
 
-A receptionist can list, view, cancel, and reschedule bookings for assigned doctors. They can look up those doctors' available slots to choose a reschedule target. Cancellation and rescheduling follow the same start-time, same-doctor, and slot availability rules as patient requests. Booking creation remains patient-only, and doctor settings and staff grants remain doctor-only.
+A receptionist can list, view, create, cancel, reschedule, and record attendance on bookings for assigned doctors. To create a booking, send `patient_id` for an existing patient together with `doctor_slot_id`. Cancellation and rescheduling follow the same rules as patient requests. Doctors manage their own settings and staff access.
 
 Revoking a grant takes effect for existing tokens. Revocation and appointment edits lock the same doctor row, and the edit checks access again after acquiring that lock.
 
 ### Preventing double booking
 
 - An appointment keeps its unique ULID booking reference. Each active reservation points to an appointment and a slot. Separate unique indexes prevent two reservations for one slot and two reservations for one appointment.
-- Write transactions lock the doctor first, then the existing appointment when applicable, then affected slots in ascending ID order. The service rechecks time, publication, and occupancy inside the transaction.
+- Write transactions lock the doctor first, then an existing appointment when applicable, then the patient when checking self-booking overlap, then affected slots in ascending ID order. The service rechecks time, publication, access, and interval overlap while holding the relevant locks. An active reservation blocks any overlapping slot for that doctor.
 - A composite foreign key moves the reservation with the appointment in one transaction. A failed reschedule preserves the original reservation. Cancelling releases the reservation and keeps the appointment record and reason.
 
 ### Editing the doctor's schedule
@@ -317,9 +322,13 @@ Revoking a grant takes effect for existing tokens. Revocation and appointment ed
 - Rolling back weekly slot generation preserves bookings and installs an insert trigger for the older dated editor. The trigger keeps a new slot unpublished if it overlaps an active reservation that started on a previous UTC date. Reapplying the migration removes the trigger.
 - The slot-publication migration can restore the earlier unique doctor/start index during rollback while historical start times remain unique.
 
-### Sending confirmation
+### Sending appointment emails
 
-The booking transaction saves the appointment, reservation, and pending notification together. After commit, a second transaction queues the email and clears the pending flag on the same database connection. If enqueueing fails, the booking stays valid and the notification stays pending for retry. Rejected and rolled-back bookings leave no confirmation job.
+Booking, rescheduling, and cancellation save their notification in the same transaction as the appointment change. After commit, a second transaction queues the email and clears the pending flag on the same database connection. If enqueueing fails, the appointment change stays valid and the notification stays pending for retry.
+
+The worker checks the appointment's current version before sending and skips superseded updates. A processed notification is skipped on redelivery. After the worker exhausts a batch of attempts, the scheduler can requeue the notice after five minutes, up to three batches. Monitor terminal failures in `failed_jobs`. A retry can deliver a duplicate if the mail provider accepted the original message before the worker recorded it as processed.
+
+Login tokens expire after 24 hours. The API keeps up to ten login tokens per account by default and revokes the oldest when it issues another. The scheduler prunes expired Sanctum tokens daily.
 
 ## Verification
 
@@ -349,7 +358,7 @@ $env:DB_PASSWORD = 'replace-with-test-password'
 php artisan test
 ```
 
-MySQL verifies concurrent booking, booking versus rescheduling, and both schedule-edit commit orders. The suite also covers the API lifecycle and confirmation rollback, processing, and retry.
+GitHub Actions runs the SQLite checks and the MySQL 8.4 suite. MySQL verifies concurrent booking, overlapping self-bookings across doctors, booking versus rescheduling, and both schedule-edit commit orders. The suite also covers role-based access, local dates across UTC midnight, and appointment email rollback, stale delivery, and retry.
 
 ## Performance and scaling
 

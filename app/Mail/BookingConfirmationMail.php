@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Mail;
 
+use App\Enums\AppointmentNotificationType;
 use Illuminate\Mail\Mailable;
 use Illuminate\Mail\Mailables\Content;
 use Illuminate\Mail\Mailables\Envelope;
@@ -15,12 +16,17 @@ final class BookingConfirmationMail extends Mailable
         public readonly string $doctorName,
         public readonly string $startsAt,
         public readonly string $endsAt,
+        public readonly AppointmentNotificationType $type = AppointmentNotificationType::Confirmed,
     ) {
     }
 
     public function envelope(): Envelope
     {
-        return new Envelope(subject: 'Appointment booking confirmation');
+        return new Envelope(subject: match ($this->type) {
+            AppointmentNotificationType::Confirmed => 'Appointment booking confirmation',
+            AppointmentNotificationType::Rescheduled => 'Appointment rescheduled',
+            AppointmentNotificationType::Cancelled => 'Appointment cancelled',
+        });
     }
 
     public function content(): Content

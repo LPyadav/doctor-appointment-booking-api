@@ -11,6 +11,10 @@ use LogicException;
 
 final class WeeklySlotProjector
 {
+    public function __construct(private readonly DoctorCalendar $calendar)
+    {
+    }
+
     /** @return list<array{starts_at: CarbonImmutable, ends_at: CarbonImmutable}> */
     public function project(DoctorWeeklyAvailability $schedule, string $localDate): array
     {
@@ -46,8 +50,8 @@ final class WeeklySlotProjector
                     continue;
                 }
 
-                $startsAt = $this->resolveInstant($midnight + $start * 60, $timezone, $offsets);
-                $endsAt = $this->resolveInstant($midnight + $end * 60, $timezone, $offsets);
+                $startsAt = $this->calendar->resolveInstant($midnight + $start * 60, $timezone, $offsets);
+                $endsAt = $this->calendar->resolveInstant($midnight + $end * 60, $timezone, $offsets);
 
                 if ($startsAt !== null && $endsAt !== null
                     && $endsAt->getTimestamp() - $startsAt->getTimestamp() === $duration * 60) {
@@ -78,29 +82,4 @@ final class WeeklySlotProjector
         return false;
     }
 
-    /**
-     * Skip wall-clock times that are missing or repeated at a timezone transition.
-     *
-     * @param array<int, int> $offsets
-     */
-    private function resolveInstant(int $wallTime, DateTimeZone $timezone, array $offsets): ?CarbonImmutable
-    {
-        $resolved = null;
-
-        foreach ($offsets as $offset) {
-            $candidate = CarbonImmutable::createFromTimestampUTC($wallTime - $offset);
-
-            if ($timezone->getOffset($candidate) !== $offset) {
-                continue;
-            }
-
-            if ($resolved !== null) {
-                return null;
-            }
-
-            $resolved = $candidate;
-        }
-
-        return $resolved;
-    }
 }

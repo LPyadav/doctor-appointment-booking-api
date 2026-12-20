@@ -31,15 +31,17 @@ class DoctorAvailabilityController extends Controller
     {
         /** @var User $doctor */
         $doctor = $request->user();
+        $date = $request->validated('date');
 
         $availability = $this->availability->saveDatedWindow(
             $doctor,
-            $request->startsAt(),
-            $request->endsAt(),
+            $date,
+            $request->validated('start_time'),
+            $request->validated('end_time'),
             (int) $request->validated('slot_duration_minutes'),
         );
 
-        return $this->responses->success(new DoctorAvailabilityResource($availability), status: Response::HTTP_OK);
+        return $this->responses->success(new DoctorAvailabilityResource($availability, $date), status: Response::HTTP_OK);
     }
 
     public function listClosures(Request $request, DoctorAvailabilityClosureService $closures): JsonResponse
@@ -59,7 +61,10 @@ class DoctorAvailabilityController extends Controller
         $doctor = $request->user();
         $closure = $closures->closeDate($doctor, $request->validated('date'));
 
-        return $this->responses->success(new DoctorAvailabilityClosureResource($closure), status: Response::HTTP_OK);
+        return $this->responses->success(
+            new DoctorAvailabilityClosureResource($closure),
+            status: $closure->wasRecentlyCreated ? Response::HTTP_CREATED : Response::HTTP_OK,
+        );
     }
 
     public function reopenDate(

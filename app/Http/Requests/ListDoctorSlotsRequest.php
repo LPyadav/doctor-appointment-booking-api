@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace App\Http\Requests;
 
 use App\Models\User;
-use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Http\FormRequest;
 
 class ListDoctorSlotsRequest extends FormRequest
@@ -25,10 +24,8 @@ class ListDoctorSlotsRequest extends FormRequest
         ];
     }
 
-    public function requestedDate(): ?CarbonImmutable
+    public function requestedDate(): ?string
     {
-        $date = $this->validated('date');
-
-        return $date === null ? null : CarbonImmutable::parse($date, 'UTC');
+        return $this->validated('date');
     }
 }

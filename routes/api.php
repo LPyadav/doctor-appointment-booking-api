@@ -6,9 +6,9 @@ use App\Http\Controllers\AppointmentController;
 use App\Http\Controllers\AuthenticatedUserController;
 use App\Http\Controllers\AuthTokenController;
 use App\Http\Controllers\DoctorAvailabilityController;
+use App\Http\Controllers\DoctorDirectoryController;
 use App\Http\Controllers\DoctorReceptionistController;
 use App\Http\Controllers\DoctorSlotController;
-use App\Models\Appointment;
 use App\Models\DoctorAvailabilityClosure;
 use App\Models\DoctorWeeklyAvailability;
 use App\Models\User;
@@ -46,11 +46,11 @@ Route::middleware('auth:sanctum')->group(function (): void {
         ->name('me.availability.closures.update');
     Route::delete('/me/availability/closures/{date}', [DoctorAvailabilityController::class, 'reopenDate'])
         ->name('me.availability.closures.destroy');
+    Route::get('/doctors', [DoctorDirectoryController::class, 'index'])->name('doctors.index');
     Route::get('/doctors/{doctor}/slots', [DoctorSlotController::class, 'index'])
         ->whereNumber('doctor')
         ->name('doctors.slots.index');
     Route::get('/appointments', [AppointmentController::class, 'index'])
-        ->can('viewAny', Appointment::class)
         ->name('appointments.index');
     Route::get('/appointments/{appointment}', [AppointmentController::class, 'show'])
         ->whereNumber('appointment')
@@ -63,4 +63,7 @@ Route::middleware('auth:sanctum')->group(function (): void {
     Route::post('/appointments/{appointment}/reschedule', [AppointmentController::class, 'reschedule'])
         ->whereNumber('appointment')
         ->name('appointments.reschedule');
+    Route::patch('/appointments/{appointment}/attendance', [AppointmentController::class, 'recordAttendance'])
+        ->whereNumber('appointment')
+        ->name('appointments.attendance');
 });

@@ -15,8 +15,10 @@ use Illuminate\Validation\ValidationException;
 
 final class DoctorAvailabilityClosureService
 {
-    public function __construct(private readonly DoctorAvailabilityService $availability)
-    {
+    public function __construct(
+        private readonly DoctorAvailabilityService $availability,
+        private readonly DoctorCalendar $calendar,
+    ) {
     }
 
     /** @return LengthAwarePaginator<int, DoctorAvailabilityClosure> */
@@ -27,13 +29,7 @@ final class DoctorAvailabilityClosureService
 
     public function closeDate(User $doctor, string $date): DoctorAvailabilityClosure
     {
-        $nextDate = CarbonImmutable::parse($date, 'UTC')->addDay();
-
-        if ($nextDate->year > 9999) {
-            throw ValidationException::withMessages(['date' => 'Choose a date before 9999-12-31.']);
-        }
-
-        return DB::transaction(function () use ($doctor, $date, $nextDate): DoctorAvailabilityClosure {
+        return DB::transaction(function () use ($doctor, $date): DoctorAvailabilityClosure {
             $lockedDoctor = $this->lockDoctor($doctor);
             $existing = $lockedDoctor->availabilityClosures()->where('closed_on', $date)->first();
 
@@ -41,13 +37,9 @@ final class DoctorAvailabilityClosureService
                 return $existing;
             }
 
-            $timezone = $lockedDoctor->weeklyAvailability()->value('timezone') ?? 'UTC';
+            $timezone = $this->calendar->timezone($lockedDoctor);
             $now = CarbonImmutable::now('UTC');
-            $startsAt = CarbonImmutable::parse($date, $timezone)->startOfDay();
-
-            if ($startsAt->toDateString() !== $date) {
-                throw ValidationException::withMessages(['date' => "The date does not exist in the doctor's timezone."]);
-            }
+            [$startsAt, $endsAt] = $this->calendar->dayBounds($date, $timezone);
 
             if ($date < $now->setTimezone($timezone)->toDateString()) {
                 throw ValidationException::withMessages(['date' => "Choose today or a future date in the doctor's timezone."]);
@@ -56,8 +48,8 @@ final class DoctorAvailabilityClosureService
             $closure = $lockedDoctor->availabilityClosures()->create([
                 'closed_on' => $date,
                 'timezone' => $timezone,
-                'starts_at' => $startsAt->utc(),
-                'ends_at' => CarbonImmutable::parse($nextDate->toDateString(), $timezone)->startOfDay()->utc(),
+                'starts_at' => $startsAt,
+                'ends_at' => $endsAt,
             ]);
 
             $this->withdrawSlots($closure, $now);

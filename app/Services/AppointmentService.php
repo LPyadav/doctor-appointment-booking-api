@@ -4,54 +4,73 @@ declare(strict_types=1);
 
 namespace App\Services;
 
+use App\Enums\AppointmentNotificationType;
 use App\Enums\AppointmentStatus;
 use App\Enums\AttendeeRelationship;
 use App\Enums\BookingFor;
 use App\Enums\UserRole;
 use App\Exceptions\AppointmentCancellationConflictException;
+use App\Exceptions\AppointmentConflictException;
 use App\Exceptions\AppointmentRescheduleConflictException;
 use App\Exceptions\AppointmentSlotUnavailableException;
-use App\Jobs\SendBookingConfirmation;
 use App\Models\Appointment;
 use App\Models\DoctorSlot;
 use App\Models\User;
 use Carbon\CarbonImmutable;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
-use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
 final class AppointmentService
 {
     public function __construct(
-        private readonly BookingConfirmationQueue $confirmations,
+        private readonly AppointmentNotifications $notifications,
         private readonly DoctorAvailabilityService $availability,
     ) {
     }
 
-    /** @return LengthAwarePaginator<int, Appointment> */
-    public function listForReceptionist(User $receptionist): LengthAwarePaginator
+    /**
+     * @param array{doctor_id?: int|string, status?: string, starts_from?: string, starts_before?: string,
+     *     sort?: string, per_page?: int|string} $filters
+     * @return LengthAwarePaginator<int, Appointment>
+     */
+    public function listFor(User $viewer, array $filters): LengthAwarePaginator
     {
         return Appointment::query()
-            ->assignedToReceptionist($receptionist)
-            ->with('slot')
-            ->orderByDesc('id')
-            ->paginate(50);
+            ->visibleTo($viewer)
+            ->join('doctor_slots', 'doctor_slots.id', '=', 'appointments.doctor_slot_id')
+            ->select('appointments.*')
+            ->with(['slot', 'patient:id,name'])
+            ->when(isset($filters['doctor_id']), fn (Builder $query): Builder =>
+                $query->where('doctor_slots.doctor_id', $filters['doctor_id']))
+            ->when(isset($filters['status']), fn (Builder $query): Builder =>
+                $query->where('appointments.status', $filters['status']))
+            ->when(isset($filters['starts_from']), fn (Builder $query): Builder =>
+                $query->where('doctor_slots.starts_at', '>=', CarbonImmutable::parse($filters['starts_from'])->utc()))
+            ->when(isset($filters['starts_before']), fn (Builder $query): Builder =>
+                $query->where('doctor_slots.starts_at', '<', CarbonImmutable::parse($filters['starts_before'])->utc()))
+            ->orderBy('doctor_slots.starts_at', ($filters['sort'] ?? 'starts_at') === '-starts_at' ? 'desc' : 'asc')
+            ->orderBy('appointments.id')
+            ->paginate((int) ($filters['per_page'] ?? 50))
+            ->appends($filters);
     }
 
     /** @param array{name: string, relationship: AttendeeRelationship}|null $attendee */
-    public function book(User $patient, int $slotId, ?array $attendee = null): Appointment
+    public function book(User $patient, int $slotId, ?array $attendee = null, ?User $actor = null): Appointment
     {
         $doctorId = DoctorSlot::query()->findOrFail($slotId, ['doctor_id'])->doctor_id;
 
-        return DB::transaction(function () use ($patient, $slotId, $doctorId, $attendee): Appointment {
+        return DB::transaction(function () use ($patient, $slotId, $doctorId, $attendee, $actor): Appointment {
             // Schedule edits and booking take locks in the same order.
             $doctor = User::query()
                 ->where('role', UserRole::Doctor)
                 ->lockForUpdate()
                 ->findOrFail($doctorId, ['id', 'name']);
+            $this->lockPatient($patient->getKey());
+            Gate::forUser($actor ?? $patient)->authorize('bookWithDoctor', [Appointment::class, $doctor]);
 
             $slot = DoctorSlot::query()
                 ->where('doctor_id', $doctorId)
@@ -62,8 +81,9 @@ final class AppointmentService
                 throw new AppointmentSlotUnavailableException();
             }
 
-            if ($slot->reservation()->exists()) {
-                throw new AppointmentSlotUnavailableException();
+            $this->assertSlotUnoccupied($slot);
+            if ($attendee === null) {
+                $this->assertPatientAvailable($patient->getKey(), $slot);
             }
 
             $appointment = $patient->appointments()->create([
@@ -79,22 +99,7 @@ final class AppointmentService
                 throw new AppointmentSlotUnavailableException(previous: $exception);
             }
 
-            $notification = $patient->notifications()->create([
-                'id' => (string) Str::uuid(),
-                'type' => SendBookingConfirmation::NOTIFICATION_TYPE,
-                'email_dispatch_pending' => true,
-                'data' => [
-                    'appointment_id' => $appointment->getKey(),
-                    'booking_reference' => $appointment->booking_reference,
-                    'doctor_id' => $doctor->getKey(),
-                    'doctor_name' => $doctor->name,
-                    'starts_at' => $slot->starts_at->toIso8601String(),
-                    'ends_at' => $slot->ends_at->toIso8601String(),
-                ],
-            ]);
-
-            $notificationId = $notification->getKey();
-            DB::afterCommit(fn (): bool => $this->confirmations->enqueuePending($notificationId));
+            $this->notifications->record($appointment, $patient, $slot, $doctor, AppointmentNotificationType::Confirmed);
 
             return $appointment->setRelation('slot', $slot);
         }, attempts: 3);
@@ -105,7 +110,7 @@ final class AppointmentService
         $doctorId = $appointment->slot()->firstOrFail(['doctor_id'])->doctor_id;
 
         return DB::transaction(function () use ($actor, $appointment, $reason, $doctorId): Appointment {
-            $doctor = User::query()->lockForUpdate()->findOrFail($doctorId, ['id']);
+            $doctor = User::query()->lockForUpdate()->findOrFail($doctorId, ['id', 'name']);
             $lockedAppointment = Appointment::query()->lockForUpdate()->findOrFail($appointment->getKey());
             Gate::forUser($actor)->authorize('cancel', $lockedAppointment);
 
@@ -131,9 +136,11 @@ final class AppointmentService
                 'status' => AppointmentStatus::Cancelled,
                 'cancelled_at' => $now,
                 'cancellation_reason' => $reason,
+                'notification_version' => $lockedAppointment->notification_version + 1,
             ]);
 
-            $this->availability->reconcileAfterRelease($doctor, $slot, $slots, $now);
+            $this->availability->reconcileAfterRelease($doctor, $slot, $now);
+            $this->notifications->record($lockedAppointment, $lockedAppointment->patient, $slot, $doctor, AppointmentNotificationType::Cancelled);
 
             return $lockedAppointment->setRelation('slot', $slot);
         }, attempts: 3);
@@ -144,8 +151,12 @@ final class AppointmentService
         $doctorId = $appointment->slot()->firstOrFail(['doctor_id'])->doctor_id;
 
         return DB::transaction(function () use ($actor, $appointment, $targetSlotId, $doctorId): Appointment {
-            $doctor = User::query()->lockForUpdate()->findOrFail($doctorId, ['id']);
+            $doctor = User::query()->lockForUpdate()->findOrFail($doctorId, ['id', 'name']);
             $lockedAppointment = Appointment::query()->lockForUpdate()->findOrFail($appointment->getKey());
+            if ($lockedAppointment->booked_for === BookingFor::Self) {
+                $this->lockPatient($lockedAppointment->patient_id);
+            }
+
             Gate::forUser($actor)->authorize('reschedule', $lockedAppointment);
 
             if ($lockedAppointment->status !== AppointmentStatus::Scheduled) {
@@ -184,15 +195,81 @@ final class AppointmentService
                 throw new AppointmentSlotUnavailableException();
             }
 
+            $this->assertSlotUnoccupied($target, $lockedAppointment->getKey());
+            if ($lockedAppointment->booked_for === BookingFor::Self) {
+                $this->assertPatientAvailable($lockedAppointment->patient_id, $target, $lockedAppointment->getKey());
+            }
+
             try {
-                $lockedAppointment->update(['doctor_slot_id' => $target->getKey()]);
+                $lockedAppointment->update([
+                    'doctor_slot_id' => $target->getKey(),
+                    'notification_version' => $lockedAppointment->notification_version + 1,
+                ]);
             } catch (UniqueConstraintViolationException $exception) {
                 throw new AppointmentSlotUnavailableException(previous: $exception);
             }
 
-            $this->availability->reconcileAfterRelease($doctor, $source, $slots, $now, $target->getKey());
+            $this->availability->reconcileAfterRelease($doctor, $source, $now);
+            $this->notifications->record($lockedAppointment, $lockedAppointment->patient, $target, $doctor, AppointmentNotificationType::Rescheduled);
 
             return $lockedAppointment->setRelation('slot', $target);
         }, attempts: 3);
+    }
+
+    public function recordAttendance(User $actor, Appointment $appointment, AppointmentStatus $status): Appointment
+    {
+        $doctorId = $appointment->slot()->firstOrFail(['doctor_id'])->doctor_id;
+
+        return DB::transaction(function () use ($actor, $appointment, $doctorId, $status): Appointment {
+            User::query()->lockForUpdate()->findOrFail($doctorId, ['id']);
+            $locked = Appointment::query()->lockForUpdate()->findOrFail($appointment->getKey());
+            Gate::forUser($actor)->authorize('recordAttendance', $locked);
+            $slot = $locked->slot;
+
+            if ($locked->status !== AppointmentStatus::Scheduled || $slot->ends_at->isFuture()
+                || !in_array($status, [AppointmentStatus::Completed, AppointmentStatus::NoShow], true)) {
+                throw new AppointmentConflictException('Attendance can only be recorded for a scheduled appointment that has ended.');
+            }
+
+            $locked->reservation()->delete();
+            $locked->update(['status' => $status]);
+
+            return $locked;
+        }, attempts: 3);
+    }
+
+    private function lockPatient(int $patientId): void
+    {
+        User::query()->where('role', UserRole::Patient)->lockForUpdate()->findOrFail($patientId, ['id']);
+    }
+
+    private function assertSlotUnoccupied(DoctorSlot $slot, ?int $ignoredAppointmentId = null): void
+    {
+        $occupied = DoctorSlot::query()->where('doctor_id', $slot->doctor_id)
+            ->where('starts_at', '<', $slot->ends_at)
+            ->where('ends_at', '>', $slot->starts_at)
+            ->whereHas('reservation', static fn (Builder $reservation): Builder =>
+                $reservation->when($ignoredAppointmentId !== null, static fn (Builder $query): Builder =>
+                    $query->where('appointment_id', '!=', $ignoredAppointmentId)))
+            ->exists();
+
+        if ($occupied) {
+            throw new AppointmentSlotUnavailableException();
+        }
+    }
+
+    private function assertPatientAvailable(int $patientId, DoctorSlot $slot, ?int $ignoredAppointmentId = null): void
+    {
+        $overlaps = Appointment::query()->where('patient_id', $patientId)
+            ->where('status', AppointmentStatus::Scheduled)
+            ->where('booked_for', BookingFor::Self)
+            ->when($ignoredAppointmentId !== null, static fn (Builder $query): Builder => $query->whereKeyNot($ignoredAppointmentId))
+            ->whereHas('slot', static fn (Builder $slots): Builder =>
+                $slots->where('starts_at', '<', $slot->ends_at)->where('ends_at', '>', $slot->starts_at))
+            ->exists();
+
+        if ($overlaps) {
+            throw new AppointmentConflictException('You already have an overlapping appointment for yourself.');
+        }
     }
 }

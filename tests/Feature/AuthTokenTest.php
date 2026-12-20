@@ -83,6 +83,34 @@ class AuthTokenTest extends TestCase
             ->assertHeader('Retry-After');
     }
 
+    public function test_login_is_rate_limited_for_the_same_account_across_different_addresses(): void
+    {
+        for ($attempt = 1; $attempt <= 10; $attempt++) {
+            $this->withServerVariables(['REMOTE_ADDR' => "192.0.2.{$attempt}"])
+                ->postJson('/api/login', ['email' => 'patient@example.test', 'password' => 'incorrect'])
+                ->assertUnauthorized();
+        }
+
+        $this->withServerVariables(['REMOTE_ADDR' => '192.0.2.11'])
+            ->postJson('/api/login', ['email' => 'PATIENT@example.test', 'password' => 'incorrect'])
+            ->assertTooManyRequests();
+    }
+
+    public function test_signing_in_past_the_token_limit_revokes_the_oldest_api_token(): void
+    {
+        config(['sanctum.appointment_token_limit' => 2]);
+        $user = User::factory()->create();
+        $credentials = ['email' => $user->email, 'password' => 'password'];
+        $first = $this->postJson('/api/login', $credentials)->assertOk()->json('data.token');
+        $this->postJson('/api/login', $credentials)->assertOk();
+        $latest = $this->postJson('/api/login', $credentials)->assertOk()->json('data.token');
+
+        $this->assertDatabaseCount('personal_access_tokens', 2);
+        $this->getJson('/api/me', ['Authorization' => "Bearer {$first}"])->assertUnauthorized();
+        Auth::forgetGuards();
+        $this->getJson('/api/me', ['Authorization' => "Bearer {$latest}"])->assertOk()->assertJsonPath('data.id', $user->id);
+    }
+
     /** @param array<string, string> $headers */
     #[DataProvider('unauthenticatedHeaders')]
     public function test_protected_routes_require_a_valid_bearer_token(array $headers): void
