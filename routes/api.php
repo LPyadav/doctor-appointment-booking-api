@@ -7,6 +7,7 @@ use App\Http\Controllers\AuthenticatedUserController;
 use App\Http\Controllers\AuthTokenController;
 use App\Http\Controllers\DoctorAvailabilityController;
 use App\Http\Controllers\DoctorSlotController;
+use App\Models\DoctorAvailabilityClosure;
 use App\Models\DoctorWeeklyAvailability;
 use Illuminate\Support\Facades\Route;
 
@@ -24,8 +25,13 @@ Route::middleware('auth:sanctum')->group(function (): void {
         ->name('me.availability.update');
     Route::put('/me/availability/dates/{date}', [DoctorAvailabilityController::class, 'update'])
         ->name('me.availability.dates.update');
+    Route::get('/me/availability/closures', [DoctorAvailabilityController::class, 'listClosures'])
+        ->can('manage', DoctorAvailabilityClosure::class)
+        ->name('me.availability.closures.index');
     Route::put('/me/availability/closures/{date}', [DoctorAvailabilityController::class, 'closeDate'])
         ->name('me.availability.closures.update');
+    Route::delete('/me/availability/closures/{date}', [DoctorAvailabilityController::class, 'reopenDate'])
+        ->name('me.availability.closures.destroy');
     Route::get('/doctors/{doctor}/slots', [DoctorSlotController::class, 'index'])
         ->whereNumber('doctor')
         ->name('doctors.slots.index');

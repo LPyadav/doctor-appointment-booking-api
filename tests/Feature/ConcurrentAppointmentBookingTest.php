@@ -268,6 +268,39 @@ class ConcurrentAppointmentBookingTest extends TestCase
         $this->assertDatabaseCount('jobs', 1);
     }
 
+    public function test_reopening_a_date_rejects_a_waiting_booking_with_a_withdrawn_slot_id(): void
+    {
+        $slot = DoctorSlot::factory()->create();
+        $patient = User::factory()->create();
+        $doctorToken = $slot->doctor->createToken('availability-closure')->plainTextToken;
+        $path = '/api/me/availability/closures/'.$slot->starts_at->toDateString();
+        $this->withToken($doctorToken)->putJson($path)->assertOk();
+        $bookingWorker = $this->requestWorker($patient, 'POST', '/api/appointments', ['doctor_slot_id' => $slot->id]);
+
+        try {
+            [, $booking] = $this->commitWhileWorkerWaits(
+                fn (): TestResponse => $this->deleteJson($path)->assertNoContent(),
+                $bookingWorker,
+            );
+
+            self::assertSame(409, $booking['status']);
+            self::assertNotNull($slot->refresh()->withdrawn_at);
+            $replacement = DoctorSlot::query()->where('doctor_id', $slot->doctor_id)
+                ->where('published_starts_at', $slot->starts_at)->sole();
+            self::assertNotSame($slot->id, $replacement->id);
+            $this->assertDatabaseCount('appointments', 0);
+            $this->assertDatabaseCount('slot_reservations', 0);
+            $this->assertDatabaseCount('notifications', 0);
+            $this->assertDatabaseCount('jobs', 0);
+        } finally {
+            // The migration rollback restores a unique index on every slot's start time.
+            DoctorSlot::query()->where('doctor_id', $slot->doctor_id)
+                ->where('starts_at', $slot->starts_at)
+                ->whereKeyNot($slot->id)
+                ->delete();
+        }
+    }
+
     /** @return array{start_time: string, end_time: string, slot_duration_minutes: int} */
     private function replacementWindow(DoctorSlot $slot): array
     {

@@ -89,23 +89,20 @@ final class DoctorAvailabilityService
         return User::query()->where('role', UserRole::Doctor)->lockForUpdate()->findOrFail($doctorId);
     }
 
+    /** @param array{CarbonImmutable, CarbonImmutable}|null $range */
     private function publishWeeklyDate(
         User $doctor,
         DoctorWeeklyAvailability $schedule,
         string $localDate,
         CarbonImmutable $now,
-        ?DoctorSlot $releasedSlot = null,
+        ?array $range = null,
     ): int {
-        $future = array_values(array_filter(
-            $this->weeklySlots->project($schedule, $localDate),
-            static fn (array $slot): bool => $slot['starts_at']->gt($now) && ($releasedSlot === null
-                || ($slot['starts_at']->lt($releasedSlot->ends_at) && $slot['ends_at']->gt($releasedSlot->starts_at))),
-        ));
+        $future = $this->futureCandidates($this->weeklySlots->project($schedule, $localDate), $now, $range);
         $candidates = $this->withoutClosures($doctor->getKey(), $this->withoutDatedWindows($doctor, $future));
         $availability = $doctor->availabilities()->where('weekly_date', $localDate)->first();
 
         if ($candidates === []) {
-            if ($releasedSlot !== null || $availability === null) {
+            if ($range !== null || $availability === null) {
                 return 0;
             }
 
@@ -120,18 +117,37 @@ final class DoctorAvailabilityService
         $rangeEnd = $availability?->ends_at->max($endsAt) ?? $endsAt;
         $availability ??= $doctor->availabilities()->make(['weekly_date' => $localDate]);
         $availability->fill([
-            'starts_at' => $releasedSlot === null ? $startsAt : $rangeStart,
-            'ends_at' => $releasedSlot === null ? $endsAt : $rangeEnd,
+            'starts_at' => $range === null ? $startsAt : $rangeStart,
+            'ends_at' => $range === null ? $endsAt : $rangeEnd,
             'slot_duration_minutes' => $schedule->slot_duration_minutes,
         ])->save();
 
         $slots = $this->lockSlotsOverlapping(
             $doctor,
-            $releasedSlot === null ? $rangeStart : $startsAt,
-            $releasedSlot === null ? $rangeEnd : $endsAt,
+            $range === null ? $rangeStart : $startsAt,
+            $range === null ? $rangeEnd : $endsAt,
         );
 
-        return $this->reconcileSlots($availability, $slots, $now, candidates: $candidates);
+        return $this->reconcileSlots($availability, $slots, $now, candidates: $candidates, publishMissingOnly: $range !== null);
+    }
+
+    /**
+     * @param iterable<array{starts_at: CarbonImmutable, ends_at: CarbonImmutable}> $candidates
+     * @param array{CarbonImmutable, CarbonImmutable}|null $range
+     * @return list<array{starts_at: CarbonImmutable, ends_at: CarbonImmutable}>
+     */
+    private function futureCandidates(iterable $candidates, CarbonImmutable $now, ?array $range): array
+    {
+        $future = [];
+
+        foreach ($candidates as $candidate) {
+            if ($candidate['starts_at']->gt($now) && ($range === null
+                || ($candidate['starts_at']->lt($range[1]) && $candidate['ends_at']->gt($range[0])))) {
+                $future[] = $candidate;
+            }
+        }
+
+        return $future;
     }
 
     /**
@@ -285,11 +301,48 @@ final class DoctorAvailabilityService
         }
 
         if ($released->withdrawn_at !== null && $released->availability->weekly_date !== null) {
-            $this->restoreWeeklySlotsAfterRelease($doctor, $released, $now);
+            $this->publishWeeklySlotsInRange($doctor, [$released->starts_at, $released->ends_at], $now);
         }
     }
 
-    private function restoreWeeklySlotsAfterRelease(User $doctor, DoctorSlot $released, CarbonImmutable $now): void
+    /** Reconcile against the current schedule while the caller holds the doctor's lock. */
+    public function reconcileAfterClosureRemoval(
+        User $doctor,
+        DoctorAvailabilityClosure $closure,
+        CarbonImmutable $now,
+    ): void {
+        if ($closure->ends_at->lte($now)) {
+            return;
+        }
+
+        $range = [$closure->starts_at, $closure->ends_at];
+        $datedWindows = $doctor->availabilities()
+            ->whereNull('weekly_date')
+            ->where('starts_at', '<', $closure->ends_at)
+            ->where('ends_at', '>', $closure->starts_at)
+            ->orderBy('starts_at')
+            ->orderBy('id')
+            ->get();
+
+        foreach ($datedWindows as $availability) {
+            $future = $this->futureCandidates($this->datedCandidates($availability), $now, $range);
+            $candidates = $this->withoutClosures($doctor->getKey(), $future);
+
+            if ($candidates !== []) {
+                $slots = $this->lockSlotsOverlapping(
+                    $doctor,
+                    min(array_column($candidates, 'starts_at')),
+                    max(array_column($candidates, 'ends_at')),
+                );
+                $this->reconcileSlots($availability, $slots, $now, candidates: $candidates, publishMissingOnly: true);
+            }
+        }
+
+        $this->publishWeeklySlotsInRange($doctor, $range, $now);
+    }
+
+    /** @param array{CarbonImmutable, CarbonImmutable} $range */
+    private function publishWeeklySlotsInRange(User $doctor, array $range, CarbonImmutable $now): void
     {
         $schedule = $doctor->weeklyAvailability()->first();
 
@@ -297,11 +350,22 @@ final class DoctorAvailabilityService
             return;
         }
 
-        $firstDay = $released->starts_at->setTimezone($schedule->timezone)->startOfDay();
-        $lastDay = $released->ends_at->subSecond()->setTimezone($schedule->timezone)->startOfDay();
+        [$startsAt, $endsAt] = $range;
+        $localStart = $startsAt->setTimezone($schedule->timezone);
+        $localEnd = $endsAt->subSecond()->setTimezone($schedule->timezone);
+        $lastSupportedDay = CarbonImmutable::parse('9999-12-31', 'UTC');
+
+        if ($localStart->year > $lastSupportedDay->year) {
+            return;
+        }
+
+        $firstDay = CarbonImmutable::parse($localStart->toDateString(), 'UTC');
+        $lastDay = $localEnd->year > $lastSupportedDay->year
+            ? $lastSupportedDay
+            : CarbonImmutable::parse($localEnd->toDateString(), 'UTC');
 
         for ($day = $firstDay; $day->lte($lastDay); $day = $day->addDay()) {
-            $this->publishWeeklyDate($doctor, $schedule, $day->toDateString(), $now, $released);
+            $this->publishWeeklyDate($doctor, $schedule, $day->toDateString(), $now, $range);
         }
     }
 
@@ -337,6 +401,7 @@ final class DoctorAvailabilityService
         ?int $releasedSlotId = null,
         ?int $reservedSlotId = null,
         ?array $candidates = null,
+        bool $publishMissingOnly = false,
     ): int {
         $weekly = $availability->getRawOriginal('weekly_date') !== null;
         $published = $slots
@@ -348,14 +413,17 @@ final class DoctorAvailabilityService
             ->filter(static fn (DoctorSlot $slot): bool =>
                 $slot->getKey() !== $releasedSlotId && $slot->ends_at->gt($now)
                 && ($slot->reservation_exists || $slot->getKey() === $reservedSlotId
-                    || ($weekly && $slot->withdrawn_at === null && $slot->doctor_availability_id !== $availability->getKey())))
+                    || ($slot->withdrawn_at === null && ($publishMissingOnly
+                        || ($weekly && $slot->doctor_availability_id !== $availability->getKey())))))
             ->map(static fn (DoctorSlot $slot): array => [
                 'id' => $slot->getKey(),
                 'start' => $slot->starts_at->getTimestamp(),
                 'end' => $slot->ends_at->getTimestamp(),
             ]);
 
-        $withdrawnIds = ($weekly ? $matchingSlots : $published)->pluck('id')->keyBy(static fn (int $id): int => $id);
+        $withdrawnIds = $publishMissingOnly
+            ? collect()
+            : ($weekly ? $matchingSlots : $published)->pluck('id')->keyBy(static fn (int $id): int => $id);
         $newSlots = [];
         $candidates ??= $this->withoutClosures(
             $availability->doctor_id,
