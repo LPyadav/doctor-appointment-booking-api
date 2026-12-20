@@ -24,6 +24,8 @@ Route::middleware('auth:sanctum')->group(function (): void {
         ->name('me.availability.update');
     Route::put('/me/availability/dates/{date}', [DoctorAvailabilityController::class, 'update'])
         ->name('me.availability.dates.update');
+    Route::put('/me/availability/closures/{date}', [DoctorAvailabilityController::class, 'closeDate'])
+        ->name('me.availability.closures.update');
     Route::get('/doctors/{doctor}/slots', [DoctorSlotController::class, 'index'])
         ->whereNumber('doctor')
         ->name('doctors.slots.index');

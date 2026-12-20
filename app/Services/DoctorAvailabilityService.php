@@ -7,6 +7,7 @@ namespace App\Services;
 use App\Enums\UserRole;
 use App\Exceptions\DatedAvailabilityConflictException;
 use App\Models\DoctorAvailability;
+use App\Models\DoctorAvailabilityClosure;
 use App\Models\DoctorSlot;
 use App\Models\DoctorWeeklyAvailability;
 use App\Models\User;
@@ -100,7 +101,7 @@ final class DoctorAvailabilityService
             static fn (array $slot): bool => $slot['starts_at']->gt($now) && ($releasedSlot === null
                 || ($slot['starts_at']->lt($releasedSlot->ends_at) && $slot['ends_at']->gt($releasedSlot->starts_at))),
         ));
-        $candidates = $this->withoutDatedWindows($doctor, $future);
+        $candidates = $this->withoutClosures($doctor->getKey(), $this->withoutDatedWindows($doctor, $future));
         $availability = $doctor->availabilities()->where('weekly_date', $localDate)->first();
 
         if ($candidates === []) {
@@ -158,6 +159,31 @@ final class DoctorAvailabilityService
 
             return !$manualWindows->contains(static fn (DoctorAvailability $window): bool =>
                 $window->starts_at->lt($to) && $window->ends_at->gt($from));
+        }));
+    }
+
+    /**
+     * @param list<array{starts_at: CarbonImmutable, ends_at: CarbonImmutable}> $candidates
+     * @return list<array{starts_at: CarbonImmutable, ends_at: CarbonImmutable}>
+     */
+    private function withoutClosures(int $doctorId, array $candidates): array
+    {
+        if ($candidates === []) {
+            return [];
+        }
+
+        $closures = DoctorAvailabilityClosure::query()->where('doctor_id', $doctorId)
+            ->where('starts_at', '<', max(array_column($candidates, 'ends_at')))
+            ->where('ends_at', '>', min(array_column($candidates, 'starts_at')))
+            ->get(['starts_at', 'ends_at']);
+
+        if ($closures->isEmpty()) {
+            return $candidates;
+        }
+
+        return array_values(array_filter($candidates, static function (array $candidate) use ($closures): bool {
+            return !$closures->contains(static fn (DoctorAvailabilityClosure $closure): bool =>
+                $closure->starts_at->lt($candidate['ends_at']) && $closure->ends_at->gt($candidate['starts_at']));
         }));
     }
 
@@ -302,7 +328,7 @@ final class DoctorAvailabilityService
 
     /**
      * @param Collection<int, DoctorSlot> $slots
-     * @param iterable<array{starts_at: CarbonImmutable, ends_at: CarbonImmutable}>|null $candidates
+     * @param list<array{starts_at: CarbonImmutable, ends_at: CarbonImmutable}>|null $candidates
      */
     private function reconcileSlots(
         DoctorAvailability $availability,
@@ -310,7 +336,7 @@ final class DoctorAvailabilityService
         CarbonImmutable $now,
         ?int $releasedSlotId = null,
         ?int $reservedSlotId = null,
-        ?iterable $candidates = null,
+        ?array $candidates = null,
     ): int {
         $weekly = $availability->getRawOriginal('weekly_date') !== null;
         $published = $slots
@@ -331,7 +357,10 @@ final class DoctorAvailabilityService
 
         $withdrawnIds = ($weekly ? $matchingSlots : $published)->pluck('id')->keyBy(static fn (int $id): int => $id);
         $newSlots = [];
-        $candidates ??= $this->datedCandidates($availability);
+        $candidates ??= $this->withoutClosures(
+            $availability->doctor_id,
+            iterator_to_array($this->datedCandidates($availability), false),
+        );
 
         foreach ($candidates as ['starts_at' => $slotStart, 'ends_at' => $slotEnd]) {
             if ($slotStart->lte($now)) {

@@ -198,6 +198,7 @@ $slotsAfterCancel | Format-Table id, starts_at -AutoSize
 | `GET /api/me/availability` | Doctor | `200` with their saved weekly schedule, or `404` if they have yet to save one |
 | `PUT /api/me/availability` | Doctor | `200` with the saved weekly schedule |
 | `PUT /api/me/availability/dates/{date}` | Doctor | `200` with the saved window |
+| `PUT /api/me/availability/closures/{date}` | Doctor | `200` with the saved closure and its UTC boundaries |
 | `GET /api/doctors/{doctor}/slots?date=YYYY-MM-DD` | Patient | `200` with up to 50 available future slots per page, ordered by start time |
 | `POST /api/appointments` | Patient | `201` with the booking created using `doctor_slot_id` |
 | `POST /api/appointments/{appointment}/reschedule` | Appointment owner | `200` with the existing booking reference and the slot from `target_slot_id` |
@@ -257,6 +258,12 @@ php artisan availability:generate-weekly-slots $doctorId $localDate
 Generation anchors slots to each working window, skips overlaps with breaks or reservations, and publishes future slots in UTC. Slots with missing or ambiguous local times around daylight-saving changes are skipped. Repeat runs preserve eligible slot IDs. Manual dated availability takes precedence on the UTC dates it covers.
 
 Saving a changed weekly template withdraws generated slots that no longer fit and keeps confirmed appointments. The next scheduled run publishes revised slots. Run the command on demand to publish them earlier.
+
+### Doctor leave and holidays
+
+Use `PUT /api/me/availability/closures/{date}` with a `YYYY-MM-DD` date and an empty body to close today or a future date. The date uses the doctor's saved weekly timezone, or UTC if they have no weekly schedule. The saved UTC boundaries stay fixed if the weekly timezone changes. Repeating the same request returns the existing closure.
+
+A closure withdraws future slots that overlap the closed interval. Both weekly generation and manual dated availability skip that interval. Confirmed bookings and their reservations stay in place. Patients can still cancel or reschedule before the appointment starts, and the closed interval stays unavailable after release.
 
 ### Preventing double booking
 
