@@ -9,11 +9,22 @@ use App\Models\DoctorAvailabilityClosure;
 use App\Models\DoctorSlot;
 use App\Models\User;
 use Carbon\CarbonImmutable;
+use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 final class DoctorAvailabilityClosureService
 {
+    public function __construct(private readonly DoctorAvailabilityService $availability)
+    {
+    }
+
+    /** @return LengthAwarePaginator<int, DoctorAvailabilityClosure> */
+    public function listForDoctor(User $doctor): LengthAwarePaginator
+    {
+        return $doctor->availabilityClosures()->orderBy('closed_on')->paginate(50);
+    }
+
     public function closeDate(User $doctor, string $date): DoctorAvailabilityClosure
     {
         $nextDate = CarbonImmutable::parse($date, 'UTC')->addDay();
@@ -23,10 +34,7 @@ final class DoctorAvailabilityClosureService
         }
 
         return DB::transaction(function () use ($doctor, $date, $nextDate): DoctorAvailabilityClosure {
-            $lockedDoctor = User::query()
-                ->where('role', UserRole::Doctor)
-                ->lockForUpdate()
-                ->findOrFail($doctor->getKey());
+            $lockedDoctor = $this->lockDoctor($doctor);
             $existing = $lockedDoctor->availabilityClosures()->where('closed_on', $date)->first();
 
             if ($existing !== null) {
@@ -56,6 +64,22 @@ final class DoctorAvailabilityClosureService
 
             return $closure;
         }, attempts: 3);
+    }
+
+    public function reopenDate(User $doctor, string $date): void
+    {
+        DB::transaction(function () use ($doctor, $date): void {
+            $lockedDoctor = $this->lockDoctor($doctor);
+            $closure = $lockedDoctor->availabilityClosures()->where('closed_on', $date)->firstOrFail();
+            $closure->delete();
+
+            $this->availability->reconcileAfterClosureRemoval($lockedDoctor, $closure, CarbonImmutable::now('UTC'));
+        }, attempts: 3);
+    }
+
+    private function lockDoctor(User $doctor): User
+    {
+        return User::query()->where('role', UserRole::Doctor)->lockForUpdate()->findOrFail($doctor->getKey());
     }
 
     private function withdrawSlots(DoctorAvailabilityClosure $closure, CarbonImmutable $now): void

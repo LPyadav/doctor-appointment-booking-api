@@ -4,14 +4,14 @@ declare(strict_types=1);
 
 namespace App\Http\Requests;
 
-use App\Enums\UserRole;
+use App\Models\DoctorAvailabilityClosure;
 use Illuminate\Foundation\Http\FormRequest;
 
-class CloseDoctorAvailabilityDateRequest extends FormRequest
+class DoctorAvailabilityClosureRequest extends FormRequest
 {
     public function authorize(): bool
     {
-        return $this->user()?->role === UserRole::Doctor;
+        return $this->user()?->can('manage', DoctorAvailabilityClosure::class) ?? false;
     }
 
     /** @return array<string, list<string>> */

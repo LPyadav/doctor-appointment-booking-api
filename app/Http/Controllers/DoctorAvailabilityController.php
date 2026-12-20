@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers;
 
-use App\Http\Requests\CloseDoctorAvailabilityDateRequest;
+use App\Http\Requests\DoctorAvailabilityClosureRequest;
 use App\Http\Requests\UpdateDatedAvailabilityRequest;
 use App\Http\Requests\UpdateWeeklyAvailabilityRequest;
 use App\Http\Resources\DoctorAvailabilityClosureResource;
@@ -42,8 +42,17 @@ class DoctorAvailabilityController extends Controller
         return $this->responses->success(new DoctorAvailabilityResource($availability), status: Response::HTTP_OK);
     }
 
+    public function listClosures(Request $request, DoctorAvailabilityClosureService $closures): JsonResponse
+    {
+        /** @var User $doctor */
+        $doctor = $request->user();
+        $savedClosures = $closures->listForDoctor($doctor);
+
+        return $this->responses->success(DoctorAvailabilityClosureResource::collection($savedClosures));
+    }
+
     public function closeDate(
-        CloseDoctorAvailabilityDateRequest $request,
+        DoctorAvailabilityClosureRequest $request,
         DoctorAvailabilityClosureService $closures,
     ): JsonResponse {
         /** @var User $doctor */
@@ -51,6 +60,17 @@ class DoctorAvailabilityController extends Controller
         $closure = $closures->closeDate($doctor, $request->validated('date'));
 
         return $this->responses->success(new DoctorAvailabilityClosureResource($closure), status: Response::HTTP_OK);
+    }
+
+    public function reopenDate(
+        DoctorAvailabilityClosureRequest $request,
+        DoctorAvailabilityClosureService $closures,
+    ): Response {
+        /** @var User $doctor */
+        $doctor = $request->user();
+        $closures->reopenDate($doctor, $request->validated('date'));
+
+        return $this->responses->noContent();
     }
 
     public function showWeekly(Request $request, DoctorWeeklyAvailabilityService $availability): JsonResponse
