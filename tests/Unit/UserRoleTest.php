@@ -13,6 +13,7 @@ class UserRoleTest extends TestCase
     {
         self::assertSame(UserRole::Doctor, UserRole::tryFrom('doctor'));
         self::assertSame(UserRole::Patient, UserRole::tryFrom('patient'));
+        self::assertSame(UserRole::Receptionist, UserRole::tryFrom('receptionist'));
     }
 
     public function test_an_unsupported_role_is_rejected(): void

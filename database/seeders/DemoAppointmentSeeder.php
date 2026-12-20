@@ -28,6 +28,7 @@ class DemoAppointmentSeeder extends Seeder
             $doctor = User::query()->lockForUpdate()->findOrFail($doctor->getKey());
             $this->seedUser('Jamie Patel', 'patient@appointments.test', UserRole::Patient);
             $this->seedUser('Taylor Singh', 'second.patient@appointments.test', UserRole::Patient);
+            $this->seedUser('Morgan Lee', 'receptionist@appointments.test', UserRole::Receptionist);
 
             $dayStartsAt = CarbonImmutable::tomorrow('UTC');
             $availabilityAlreadyExists = $doctor->availabilities()

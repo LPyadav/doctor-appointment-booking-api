@@ -42,6 +42,11 @@ class UserFactory extends Factory
         return $this->state(['role' => UserRole::Doctor]);
     }
 
+    public function receptionist(): static
+    {
+        return $this->state(['role' => UserRole::Receptionist]);
+    }
+
     /**
      * Indicate that the model's email address should be unverified.
      */

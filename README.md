@@ -55,13 +55,14 @@ Open `http://127.0.0.1:8000/up` to check for `200 OK`. Leave the server running 
 
 ### Demo accounts
 
-The local password for all three accounts is `appointment-demo-password`.
+The demo accounts use the local password `appointment-demo-password`.
 
 | Role | Email |
 | --- | --- |
 | Doctor | `doctor@appointments.test` |
 | Patient | `patient@appointments.test` |
 | Second patient | `second.patient@appointments.test` |
+| Receptionist | `receptionist@appointments.test` |
 
 A fresh seed creates four one-hour slots for tomorrow, from **09:00 to 13:00 UTC**. Reseeding preserves existing accounts and edited availability.
 
@@ -195,21 +196,26 @@ $slotsAfterCancel | Format-Table id, starts_at -AutoSize
 | `POST /api/login` | Public | `200` with `data.token`, `data.token_type` and `data.expires_at` |
 | `GET /api/me` | Authenticated | `200` with account ID, name, email, and role |
 | `POST /api/logout` | Authenticated | `204` after revoking the token used for the request |
+| `GET /api/me/receptionists` | Doctor | `200` with the receptionists assigned to that doctor |
+| `PUT /api/me/receptionists/{receptionist}` | Doctor | `204` after granting an existing receptionist access |
+| `DELETE /api/me/receptionists/{receptionist}` | Doctor | `204` after revoking that doctor's grant |
 | `GET /api/me/availability` | Doctor | `200` with their saved weekly schedule, or `404` if they have yet to save one |
 | `PUT /api/me/availability` | Doctor | `200` with the saved weekly schedule |
 | `PUT /api/me/availability/dates/{date}` | Doctor | `200` with the saved window |
 | `GET /api/me/availability/closures` | Doctor | `200` with up to 50 of their closures per page, sorted by date |
 | `PUT /api/me/availability/closures/{date}` | Doctor | `200` with the saved closure and its UTC boundaries |
 | `DELETE /api/me/availability/closures/{date}` | Doctor | `204` after removing their closure |
-| `GET /api/doctors/{doctor}/slots?date=YYYY-MM-DD` | Patient | `200` with up to 50 available future slots per page, ordered by start time |
+| `GET /api/doctors/{doctor}/slots?date=YYYY-MM-DD` | Patient or assigned receptionist | `200` with up to 50 available future slots per page, ordered by start time |
+| `GET /api/appointments` | Receptionist | `200` with up to 50 bookings per page across assigned doctors |
+| `GET /api/appointments/{appointment}` | Assigned receptionist | `200` with the booking details |
 | `POST /api/appointments` | Patient | `201` with the booking created using `doctor_slot_id` |
-| `POST /api/appointments/{appointment}/reschedule` | Appointment owner | `200` with the existing booking reference and the slot from `target_slot_id` |
-| `POST /api/appointments/{appointment}/cancel` | Appointment owner | `200` with the cancellation time and saved `reason` |
+| `POST /api/appointments/{appointment}/reschedule` | Appointment owner or assigned receptionist | `200` with the existing booking reference and the slot from `target_slot_id` |
+| `POST /api/appointments/{appointment}/cancel` | Appointment owner or assigned receptionist | `200` with the cancellation time and saved `reason` |
 
 | Error | When it occurs |
 | --- | --- |
 | `401 Unauthorized` | Invalid credentials, or a missing, expired, revoked, or invalid token |
-| `403 Forbidden` | The account lacks the required role or appointment ownership |
+| `403 Forbidden` | The account lacks the required role, appointment ownership, or receptionist grant |
 | `404 Not Found` | The requested route or resource does not exist |
 | `409 Conflict` | The slot is taken, withdrawn, or has started. It also covers appointments that can no longer be changed or conflicting legacy availability. Refresh the slot list after a slot conflict. |
 | `422 Unprocessable Content` | Invalid input, an unknown slot ID, or a reschedule to the current slot or a different doctor |
@@ -270,6 +276,14 @@ A closure withdraws future slots that overlap the closed interval. Both weekly g
 Use `GET /api/me/availability/closures` to list saved closures, including past dates. To reopen a date, send `DELETE /api/me/availability/closures/{date}` using the date from the list. A date with no closure belonging to the signed-in doctor returns `404`.
 
 Reopening uses the saved UTC boundaries and the doctor's current availability. Eligible future slots get fresh IDs. Weekly breaks, overlapping closures, and active reservations still apply. Removing a past closure only removes the saved record.
+
+### Receptionist access
+
+The demo receptionist starts without doctor assignments. Sign in as the receptionist and use `GET /api/me` to find the account ID. With the doctor's token, send `PUT /api/me/receptionists/{receptionist}` with that ID and an empty body. The signed-in doctor determines the grant's scope. Each doctor manages their own grants, so the same receptionist can work for more than one doctor.
+
+A receptionist can list, view, cancel, and reschedule bookings for assigned doctors. They can look up those doctors' available slots to choose a reschedule target. Cancellation and rescheduling follow the same start-time, same-doctor, and slot availability rules as patient requests. Booking creation remains patient-only, and doctor settings and staff grants remain doctor-only.
+
+Revoking a grant takes effect for existing tokens. Revocation and appointment edits lock the same doctor row, and the edit checks access again after acquiring that lock.
 
 ### Preventing double booking
 

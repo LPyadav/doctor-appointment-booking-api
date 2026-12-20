@@ -8,4 +8,5 @@ enum UserRole: string
 {
     case Doctor = 'doctor';
     case Patient = 'patient';
+    case Receptionist = 'receptionist';
 }

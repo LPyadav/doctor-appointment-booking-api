@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Requests;
 
-use App\Enums\UserRole;
+use App\Models\User;
 use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Http\FormRequest;
 
@@ -12,7 +12,9 @@ class ListDoctorSlotsRequest extends FormRequest
 {
     public function authorize(): bool
     {
-        return $this->user()?->role === UserRole::Patient;
+        $doctor = $this->route('doctor');
+
+        return $doctor instanceof User && ($this->user()?->can('viewBookableSlots', $doctor) ?? false);
     }
 
     /** @return array<string, list<string>> */

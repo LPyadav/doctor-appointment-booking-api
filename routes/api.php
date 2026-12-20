@@ -6,9 +6,12 @@ use App\Http\Controllers\AppointmentController;
 use App\Http\Controllers\AuthenticatedUserController;
 use App\Http\Controllers\AuthTokenController;
 use App\Http\Controllers\DoctorAvailabilityController;
+use App\Http\Controllers\DoctorReceptionistController;
 use App\Http\Controllers\DoctorSlotController;
+use App\Models\Appointment;
 use App\Models\DoctorAvailabilityClosure;
 use App\Models\DoctorWeeklyAvailability;
+use App\Models\User;
 use Illuminate\Support\Facades\Route;
 
 Route::post('/login', [AuthTokenController::class, 'store'])
@@ -18,6 +21,17 @@ Route::post('/login', [AuthTokenController::class, 'store'])
 Route::middleware('auth:sanctum')->group(function (): void {
     Route::get('/me', AuthenticatedUserController::class)->name('me');
     Route::post('/logout', [AuthTokenController::class, 'destroy'])->name('logout');
+    Route::get('/me/receptionists', [DoctorReceptionistController::class, 'index'])
+        ->can('manageReceptionists', User::class)
+        ->name('me.receptionists.index');
+    Route::put('/me/receptionists/{receptionist}', [DoctorReceptionistController::class, 'grant'])
+        ->whereNumber('receptionist')
+        ->can('manageReceptionists', User::class)
+        ->name('me.receptionists.update');
+    Route::delete('/me/receptionists/{receptionist}', [DoctorReceptionistController::class, 'revoke'])
+        ->whereNumber('receptionist')
+        ->can('manageReceptionists', User::class)
+        ->name('me.receptionists.destroy');
     Route::get('/me/availability', [DoctorAvailabilityController::class, 'showWeekly'])
         ->can('manage', DoctorWeeklyAvailability::class)
         ->name('me.availability.show');
@@ -35,6 +49,13 @@ Route::middleware('auth:sanctum')->group(function (): void {
     Route::get('/doctors/{doctor}/slots', [DoctorSlotController::class, 'index'])
         ->whereNumber('doctor')
         ->name('doctors.slots.index');
+    Route::get('/appointments', [AppointmentController::class, 'index'])
+        ->can('viewAny', Appointment::class)
+        ->name('appointments.index');
+    Route::get('/appointments/{appointment}', [AppointmentController::class, 'show'])
+        ->whereNumber('appointment')
+        ->can('view', 'appointment')
+        ->name('appointments.show');
     Route::post('/appointments', [AppointmentController::class, 'store'])->name('appointments.store');
     Route::post('/appointments/{appointment}/cancel', [AppointmentController::class, 'cancel'])
         ->whereNumber('appointment')
