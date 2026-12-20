@@ -208,7 +208,7 @@ $slotsAfterCancel | Format-Table id, starts_at -AutoSize
 | `GET /api/doctors/{doctor}/slots?date=YYYY-MM-DD` | Patient or assigned receptionist | `200` with up to 50 available future slots per page, ordered by start time |
 | `GET /api/appointments` | Receptionist | `200` with up to 50 bookings per page across assigned doctors |
 | `GET /api/appointments/{appointment}` | Assigned receptionist | `200` with the booking details |
-| `POST /api/appointments` | Patient | `201` with the booking created using `doctor_slot_id` |
+| `POST /api/appointments` | Patient | `201` with the booking reference, booking type, and attendee details when applicable |
 | `POST /api/appointments/{appointment}/reschedule` | Appointment owner or assigned receptionist | `200` with the existing booking reference and the slot from `target_slot_id` |
 | `POST /api/appointments/{appointment}/cancel` | Appointment owner or assigned receptionist | `200` with the cancellation time and saved `reason` |
 
@@ -222,6 +222,25 @@ $slotsAfterCancel | Format-Table id, starts_at -AutoSize
 | `429 Too Many Requests` | The caller exceeds 10 login requests per minute per IP |
 
 ## Business rules and design decisions
+
+### Booking for yourself or someone else
+
+Send `booked_for: self` or omit `booked_for` to book with your own patient account. Existing bookings use the same self default. A self booking returns `attendee: null`.
+
+To book for a family member or friend, send `booked_for: other` with the attendee's name and relationship. The name is required and limited to 120 characters. The relationship must be `family_member` or `friend`.
+
+```json
+{
+  "doctor_slot_id": 42,
+  "booked_for": "other",
+  "attendee": {
+    "name": "Asha Patel",
+    "relationship": "family_member"
+  }
+}
+```
+
+The signed-in patient owns the booking and receives the confirmation. The attendee details are saved with the appointment and available to receptionists who have access to the booking. The migration blocks a schema downgrade while bookings for other people exist to preserve their attendee details.
 
 ### Availability and appointment changes
 

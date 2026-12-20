@@ -4,8 +4,12 @@ declare(strict_types=1);
 
 namespace App\Http\Requests;
 
+use App\Enums\AttendeeRelationship;
+use App\Enums\BookingFor;
 use App\Models\Appointment;
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Rule;
+use Illuminate\Validation\Rules\Enum;
 
 class BookAppointmentRequest extends FormRequest
 {
@@ -14,11 +18,26 @@ class BookAppointmentRequest extends FormRequest
         return $this->user()?->can('create', Appointment::class) ?? false;
     }
 
-    /** @return array<string, list<string>> */
+    /** @return array<string, list<string|Enum>> */
     public function rules(): array
     {
         return [
             'doctor_slot_id' => ['bail', 'required', 'integer', 'min:1', 'exists:doctor_slots,id'],
+            'booked_for' => ['bail', 'sometimes', 'required', Rule::enum(BookingFor::class)],
+            'attendee' => ['bail', 'missing_unless:booked_for,other', 'required_if:booked_for,other', 'array:name,relationship'],
+            'attendee.name' => ['bail', 'required_if:booked_for,other', 'string', 'max:120'],
+            'attendee.relationship' => ['bail', 'required_if:booked_for,other', Rule::enum(AttendeeRelationship::class)],
+        ];
+    }
+
+    /** @return array{name: string, relationship: AttendeeRelationship}|null */
+    public function attendee(): ?array
+    {
+        $attendee = $this->validated('attendee');
+
+        return $attendee === null ? null : [
+            'name' => $attendee['name'],
+            'relationship' => AttendeeRelationship::from($attendee['relationship']),
         ];
     }
 }

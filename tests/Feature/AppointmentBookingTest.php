@@ -43,6 +43,8 @@ class AppointmentBookingTest extends TestCase
             ->assertJsonPath('data.doctor_slot_id', $slot->getKey())
             ->assertJsonPath('data.starts_at', '2030-01-06T10:00:00+00:00')
             ->assertJsonPath('data.ends_at', '2030-01-06T11:00:00+00:00')
+            ->assertJsonPath('data.booked_for', 'self')
+            ->assertJsonPath('data.attendee', null)
             ->assertJsonPath('data.status', 'scheduled');
 
         self::assertTrue(Str::isUlid($booking->json('data.booking_reference')));
@@ -51,6 +53,9 @@ class AppointmentBookingTest extends TestCase
             'patient_id' => $patient->getKey(),
             'doctor_slot_id' => $slot->getKey(),
             'booking_reference' => $booking->json('data.booking_reference'),
+            'booked_for' => 'self',
+            'attendee_name' => null,
+            'attendee_relationship' => null,
         ]);
         $this->assertDatabaseHas('slot_reservations', [
             'appointment_id' => $booking->json('data.id'),
