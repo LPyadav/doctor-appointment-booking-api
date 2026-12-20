@@ -36,10 +36,7 @@ final class DoctorAvailabilityService
         }
 
         return DB::transaction(function () use ($doctor, $startsAt, $endsAt, $durationMinutes): DoctorAvailability {
-            $lockedDoctor = User::query()
-                ->where('role', UserRole::Doctor)
-                ->lockForUpdate()
-                ->findOrFail($doctor->getKey());
+            $lockedDoctor = $this->lockDoctor($doctor->getKey());
 
             $dayStart = $startsAt->startOfDay();
             $availability = $this->findDatedWindow($lockedDoctor, $dayStart) ?? $lockedDoctor->availabilities()->make();
@@ -60,11 +57,35 @@ final class DoctorAvailabilityService
     public function generateWeeklyDate(int $doctorId, string $localDate): int
     {
         return DB::transaction(function () use ($doctorId, $localDate): int {
-            $doctor = User::query()->where('role', UserRole::Doctor)->lockForUpdate()->findOrFail($doctorId);
+            $doctor = $this->lockDoctor($doctorId);
             $schedule = $doctor->weeklyAvailability()->firstOrFail();
 
             return $this->publishWeeklyDate($doctor, $schedule, $localDate, CarbonImmutable::now('UTC'));
         }, attempts: 3);
+    }
+
+    public function generateWeeklyWindow(int $doctorId, int $windowDays): int
+    {
+        return DB::transaction(function () use ($doctorId, $windowDays): int {
+            $doctor = $this->lockDoctor($doctorId);
+            $schedule = $doctor->weeklyAvailability()->firstOrFail();
+            $now = CarbonImmutable::now('UTC');
+            $localDate = $now->setTimezone($schedule->timezone)->toDateString();
+            $firstDate = CarbonImmutable::parse($localDate, 'UTC');
+            $published = 0;
+
+            for ($offset = 0; $offset < $windowDays; $offset++) {
+                $date = $firstDate->addDays($offset)->toDateString();
+                $published += $this->publishWeeklyDate($doctor, $schedule, $date, $now);
+            }
+
+            return $published;
+        }, attempts: 3);
+    }
+
+    private function lockDoctor(int $doctorId): User
+    {
+        return User::query()->where('role', UserRole::Doctor)->lockForUpdate()->findOrFail($doctorId);
     }
 
     private function publishWeeklyDate(
