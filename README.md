@@ -326,7 +326,9 @@ Revoking a grant takes effect for existing tokens. Revocation and appointment ed
 
 Booking, rescheduling, and cancellation save their notification in the same transaction as the appointment change. After commit, a second transaction queues the email and clears the pending flag on the same database connection. If enqueueing fails, the appointment change stays valid and the notification stays pending for retry.
 
-The worker checks the appointment's current version before sending and skips superseded updates. A processed notification is skipped on redelivery. After the worker exhausts a batch of attempts, the scheduler can requeue the notice after five minutes, up to three batches. Monitor terminal failures in `failed_jobs`. A retry can deliver a duplicate if the mail provider accepted the original message before the worker recorded it as processed.
+The worker checks the appointment version and claims the notification in a short database transaction. The commit releases the locks before the worker sends the email, so cancellation and rescheduling can proceed while SMTP is in progress. The worker skips superseded notifications, active claims, and notifications already marked as processed.
+
+A mail failure releases the claim so the queue can retry. If a worker stops while holding a claim, the scheduler clears it after its two-minute expiry, counts the failed batch, and requeues the notification if retries remain. Batches that exhaust their queue attempts can be requeued after five minutes, up to three batches in total. Monitor terminal failures in `failed_jobs`. A retry can send a duplicate if the mail provider accepted the message before the worker recorded it as processed.
 
 Login tokens expire after 24 hours. The API keeps up to ten login tokens per account by default and revokes the oldest when it issues another. The scheduler prunes expired Sanctum tokens daily.
 
