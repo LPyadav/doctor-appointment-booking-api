@@ -245,7 +245,9 @@ The doctor replaces their weekly template with `PUT /api/me/availability`. Send 
 
 Breaks use local `HH:mm` times and must fit inside their working window without overlapping.
 
-Publish slots for a doctor and a specific date in their timezone. Use the doctor ID from `GET /api/me` and choose a date covered by the weekly template.
+Laravel's scheduler publishes weekly slots every hour for doctors with a saved schedule. The rolling window covers 30 calendar dates by default, including today in each doctor's timezone. Set `AVAILABILITY_ROLLING_WINDOW_DAYS` to a positive integer to change it. Use `php artisan schedule:work` locally or invoke `php artisan schedule:run` every minute in production. Scheduler instances on multiple servers must share the configured cache for scheduling locks.
+
+Run `php artisan availability:generate-rolling-slots` to fill the rolling window on demand. To publish slots for one doctor and date, use the doctor ID from `GET /api/me` and choose a local date covered by the template.
 
 ```powershell
 $localDate = '2030-01-06'
@@ -254,7 +256,7 @@ php artisan availability:generate-weekly-slots $doctorId $localDate
 
 Generation anchors slots to each working window, skips overlaps with breaks or reservations, and publishes future slots in UTC. Slots with missing or ambiguous local times around daylight-saving changes are skipped. Repeat runs preserve eligible slot IDs. Manual dated availability takes precedence on the UTC dates it covers.
 
-Saving a changed weekly template withdraws generated slots that no longer fit and keeps confirmed appointments. Run the command again to publish the revised slots.
+Saving a changed weekly template withdraws generated slots that no longer fit and keeps confirmed appointments. The next scheduled run publishes revised slots. Run the command on demand to publish them earlier.
 
 ### Preventing double booking
 
