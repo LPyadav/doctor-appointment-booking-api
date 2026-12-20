@@ -90,9 +90,9 @@ final class AppointmentService
             $lockedAppointment = Appointment::query()->lockForUpdate()->findOrFail($appointment->getKey());
             Gate::forUser($patient)->authorize('cancel', $lockedAppointment);
 
-            $day = $lockedAppointment->slot()->where('doctor_id', $doctorId)->firstOrFail(['starts_at'])
-                ->starts_at->startOfDay();
-            $slots = $this->availability->lockSlotsForDay($doctor, $day, $lockedAppointment->doctor_slot_id);
+            $sourceSlot = $lockedAppointment->slot()->where('doctor_id', $doctorId)
+                ->firstOrFail(['id', 'starts_at', 'ends_at']);
+            $slots = $this->availability->lockSlotsForRelease($doctor, $sourceSlot);
             $slot = $slots->find($lockedAppointment->doctor_slot_id);
             $now = CarbonImmutable::now('UTC');
 
@@ -145,9 +145,9 @@ final class AppointmentService
                 throw ValidationException::withMessages(['target_slot_id' => 'Choose a slot with the same doctor.']);
             }
 
-            $day = $lockedAppointment->slot()->where('doctor_id', $doctorId)->firstOrFail(['starts_at'])
-                ->starts_at->startOfDay();
-            $slots = $this->availability->lockSlotsForDay($doctor, $day, $sourceSlotId, $targetSlotId);
+            $sourceSlot = $lockedAppointment->slot()->where('doctor_id', $doctorId)
+                ->firstOrFail(['id', 'starts_at', 'ends_at']);
+            $slots = $this->availability->lockSlotsForRelease($doctor, $sourceSlot, $targetSlotId);
             $source = $slots->find($sourceSlotId);
             $target = $slots->find($targetSlotId);
             $now = CarbonImmutable::now('UTC');

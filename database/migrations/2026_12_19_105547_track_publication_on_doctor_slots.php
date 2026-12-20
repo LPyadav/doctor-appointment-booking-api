@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 return new class () extends Migration {
@@ -29,6 +30,8 @@ return new class () extends Migration {
         Schema::table('doctor_slots', function (Blueprint $table): void {
             $table->unique(['doctor_id', 'starts_at']);
         });
+
+        DB::unprepared('DROP TRIGGER IF EXISTS guard_legacy_slot_publication');
 
         Schema::table('doctor_slots', function (Blueprint $table): void {
             $table->dropUnique(['doctor_id', 'published_starts_at']);

@@ -243,7 +243,18 @@ The doctor replaces their weekly template with `PUT /api/me/availability`. Send 
 }
 ```
 
-Breaks use local `HH:mm` times and must fit inside their working window without overlapping. The dated availability endpoint still publishes bookable slots. Automatic slot generation from weekly templates is a separate step.
+Breaks use local `HH:mm` times and must fit inside their working window without overlapping.
+
+Publish slots for a doctor and a specific date in their timezone. Use the doctor ID from `GET /api/me` and choose a date covered by the weekly template.
+
+```powershell
+$localDate = '2030-01-06'
+php artisan availability:generate-weekly-slots $doctorId $localDate
+```
+
+Generation anchors slots to each working window, skips overlaps with breaks or reservations, and publishes future slots in UTC. Slots with missing or ambiguous local times around daylight-saving changes are skipped. Repeat runs preserve eligible slot IDs. Manual dated availability takes precedence on the UTC dates it covers.
+
+Saving a changed weekly template withdraws generated slots that no longer fit and keeps confirmed appointments. Run the command again to publish the revised slots.
 
 ### Preventing double booking
 
@@ -255,6 +266,7 @@ Breaks use local `HH:mm` times and must fit inside their working window without 
 
 - An edit withdraws changed slots and preserves confirmed appointments. A confirmed reservation blocks overlapping replacement slots.
 - A released interval becomes bookable when it is still in the future and the current schedule permits it. Retired slot IDs stay withdrawn. The published-start index allows a fresh ID at the same start time.
+- Rolling back weekly slot generation preserves bookings and installs an insert trigger for the older dated editor. The trigger keeps a new slot unpublished if it overlaps an active reservation that started on a previous UTC date. Reapplying the migration removes the trigger.
 - The slot-publication migration can restore the earlier unique doctor/start index during rollback while historical start times remain unique.
 
 ### Sending confirmation
@@ -272,6 +284,8 @@ CREATE DATABASE doctor_appointment_booking_test CHARACTER SET utf8mb4 COLLATE ut
 CREATE USER 'appointment_test'@'127.0.0.1' IDENTIFIED BY 'replace-with-test-password';
 GRANT ALL PRIVILEGES ON doctor_appointment_booking_test.* TO 'appointment_test'@'127.0.0.1';
 ```
+
+The rollback tests create a trigger. Use a migration account authorized to create triggers under your server's binary logging policy. A disposable MySQL test server can start with `--skip-log-bin` to run these tests with the schema-scoped account above. [MySQL trigger and binary logging requirements](https://dev.mysql.com/doc/refman/8.4/en/stored-programs-logging.html)
 
 Point a separate terminal at the test database and run the suite.
 
