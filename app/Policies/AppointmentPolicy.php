@@ -12,17 +12,28 @@ class AppointmentPolicy
 {
     public function viewAny(User $user): bool
     {
-        return $user->role === UserRole::Receptionist;
+        return true;
     }
 
     public function view(User $user, Appointment $appointment): bool
     {
-        return $this->isAssignedReceptionist($user, $appointment);
+        return Appointment::query()->whereKey($appointment->getKey())->visibleTo($user)->exists();
     }
 
     public function create(User $user): bool
     {
-        return $user->role === UserRole::Patient;
+        return $user->role === UserRole::Patient || $user->role === UserRole::Receptionist;
+    }
+
+    public function bookWithDoctor(User $user, User $doctor): bool
+    {
+        return $user->role === UserRole::Patient
+            || ($user->role === UserRole::Receptionist && $doctor->receptionists()->whereKey($user->getKey())->exists());
+    }
+
+    public function recordAttendance(User $user, Appointment $appointment): bool
+    {
+        return $user->role !== UserRole::Patient && $this->view($user, $appointment);
     }
 
     public function cancel(User $user, Appointment $appointment): bool

@@ -7,6 +7,7 @@ namespace App\Models;
 use App\Enums\AppointmentStatus;
 use App\Enums\AttendeeRelationship;
 use App\Enums\BookingFor;
+use App\Enums\UserRole;
 use Database\Factories\AppointmentFactory;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Attributes\Scope;
@@ -25,6 +26,7 @@ use Illuminate\Database\Eloquent\Relations\HasOne;
     'status',
     'cancelled_at',
     'cancellation_reason',
+    'notification_version',
 ])]
 class Appointment extends Model
 {
@@ -32,8 +34,8 @@ class Appointment extends Model
     use HasFactory;
     use HasUlids;
 
-    /** @var array<string, string> */
-    protected $attributes = ['status' => 'scheduled', 'booked_for' => 'self'];
+    /** @var array<string, string|int> */
+    protected $attributes = ['status' => 'scheduled', 'booked_for' => 'self', 'notification_version' => 0];
 
     /** @return list<string> */
     public function uniqueIds(): array
@@ -67,6 +69,18 @@ class Appointment extends Model
             $users->whereKey($receptionist->getKey()));
     }
 
+    /** @param Builder<Appointment> $query */
+    #[Scope]
+    protected function visibleTo(Builder $query, User $viewer): void
+    {
+        match ($viewer->role) {
+            UserRole::Patient => $query->where('appointments.patient_id', $viewer->getKey()),
+            UserRole::Doctor => $query->whereHas('slot', static fn (Builder $slots): Builder =>
+                $slots->where('doctor_id', $viewer->getKey())),
+            UserRole::Receptionist => $query->assignedToReceptionist($viewer),
+        };
+    }
+
     /** @return array<string, string> */
     protected function casts(): array
     {
@@ -74,6 +88,7 @@ class Appointment extends Model
             'status' => AppointmentStatus::class,
             'booked_for' => BookingFor::class,
             'attendee_relationship' => AttendeeRelationship::class,
+            'notification_version' => 'integer',
             'cancelled_at' => 'immutable_datetime',
         ];
     }

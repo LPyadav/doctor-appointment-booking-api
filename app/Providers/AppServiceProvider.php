@@ -8,12 +8,21 @@ use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
+use Illuminate\Support\Str;
 
 class AppServiceProvider extends ServiceProvider
 {
     public function boot(): void
     {
-        RateLimiter::for('login', static fn (Request $request): Limit => Limit::perMinute(10)
-            ->by($request->ip() ?? 'unknown'));
+        RateLimiter::for('login', static function (Request $request): array {
+            $limits = [Limit::perMinute(10)->by('ip:'.($request->ip() ?? 'unknown'))];
+            $email = $request->input('email');
+
+            if (is_string($email) && trim($email) !== '') {
+                $limits[] = Limit::perMinute(10)->by('account:'.hash('sha256', Str::lower(trim($email))));
+            }
+
+            return $limits;
+        });
     }
 }

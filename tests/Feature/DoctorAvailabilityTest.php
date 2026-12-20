@@ -8,10 +8,12 @@ use App\Enums\AppointmentStatus;
 use App\Models\Appointment;
 use App\Models\DoctorAvailability;
 use App\Models\DoctorSlot;
+use App\Models\DoctorWeeklyAvailability;
 use App\Models\SlotReservation;
 use App\Models\User;
 use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
+use Illuminate\Support\Facades\Auth;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
@@ -27,6 +29,117 @@ class DoctorAvailabilityTest extends TestCase
         parent::setUp();
 
         $this->travelTo(CarbonImmutable::parse('2030-01-05 12:00:00', 'UTC'));
+    }
+
+    public function test_a_dated_window_uses_the_doctors_local_day_across_utc_midnight(): void
+    {
+        $schedule = DoctorWeeklyAvailability::factory()->create(['timezone' => 'Asia/Kolkata']);
+        $this->withToken($schedule->doctor->createToken('schedule')->plainTextToken);
+
+        $first = $this->putJson(self::URL, $this->window(start: '05:00', end: '07:00'))
+            ->assertOk()->assertJsonPath('data.date', self::DATE)
+            ->assertJsonPath('data.starts_at', '2030-01-05T23:30:00+00:00')
+            ->assertJsonPath('data.ends_at', '2030-01-06T01:30:00+00:00');
+        $this->putJson(self::URL, $this->window(start: '05:00', end: '07:00'))
+            ->assertOk()->assertJsonPath('data.id', $first->json('data.id'));
+
+        $this->assertDatabaseCount('doctor_slots', 2);
+        $this->assertDatabaseHas('doctor_availabilities', [
+            'id' => $first->json('data.id'),
+            'manual_day_starts_at' => '2030-01-05 18:30:00',
+            'manual_day_ends_at' => '2030-01-06 18:30:00',
+        ]);
+    }
+
+    #[DataProvider('releasesOnAnOverlappingDatedDay')]
+    public function test_releasing_a_slot_preserves_other_slots_when_dated_days_overlap(string $action, bool $withdrawSource): void
+    {
+        $doctor = User::factory()->doctor()->create();
+        $patient = User::factory()->create();
+        $doctorToken = $doctor->createToken('schedule')->plainTextToken;
+        $patientToken = $patient->createToken('bookings')->plainTextToken;
+        $this->withToken($doctorToken);
+
+        $this->putJson(self::URL, $this->window('20:00', '22:00'))->assertOk();
+        $otherWindowIds = DoctorSlot::query()->where('doctor_id', $doctor->id)->orderBy('id')->pluck('id')->all();
+        $this->putJson('/api/me/availability', ['timezone' => 'Asia/Kolkata', 'days' => []])->assertOk();
+        $this->putJson(self::URL, $this->window('13:30', '15:30'))->assertOk();
+
+        Auth::forgetGuards();
+        $this->withToken($patientToken);
+        $listing = "/api/doctors/{$doctor->id}/slots?date=".self::DATE;
+        [$source, $target] = $this->getJson($listing)->assertOk()->assertJsonCount(2, 'data')->json('data');
+        $booking = $this->postJson('/api/appointments', ['doctor_slot_id' => $source['id']])
+            ->assertCreated()->json('data');
+
+        if ($withdrawSource) {
+            Auth::forgetGuards();
+            $this->withToken($doctorToken);
+            $this->putJson(self::URL, $this->window('14:30', '15:30'))->assertOk();
+            $this->putJson(self::URL, $this->window('13:30', '15:30'))->assertOk();
+            self::assertNotNull(DoctorSlot::query()->findOrFail($source['id'])->withdrawn_at);
+        }
+
+        Auth::forgetGuards();
+        $this->withToken($patientToken);
+        $payload = $action === 'cancel' ? ['reason' => 'Plans changed.'] : ['target_slot_id' => $target['id']];
+        $this->postJson("/api/appointments/{$booking['id']}/{$action}", $payload)
+            ->assertOk()->assertJsonPath('data.booking_reference', $booking['booking_reference']);
+
+        $available = $this->getJson($listing)->assertOk()
+            ->assertJsonCount($action === 'cancel' ? 2 : 1, 'data')
+            ->assertJsonPath('data.0.starts_at', $source['starts_at'])->json('data');
+
+        if ($withdrawSource) {
+            self::assertNotSame($source['id'], $available[0]['id']);
+        } else {
+            self::assertSame($source['id'], $available[0]['id']);
+        }
+
+        if ($action === 'cancel') {
+            self::assertSame($target['id'], $available[1]['id']);
+            $this->assertDatabaseMissing('slot_reservations', ['appointment_id' => $booking['id']]);
+        } else {
+            $this->assertDatabaseHas('slot_reservations', [
+                'appointment_id' => $booking['id'],
+                'doctor_slot_id' => $target['id'],
+            ]);
+        }
+
+        self::assertSame($otherWindowIds, DoctorSlot::query()->whereKey($otherWindowIds)
+            ->whereNull('withdrawn_at')->orderBy('id')->pluck('id')->all());
+    }
+
+    /** @return array<string, array{string, bool}> */
+    public static function releasesOnAnOverlappingDatedDay(): array
+    {
+        return [
+            'cancel a published slot' => ['cancel', false],
+            'reschedule a published slot' => ['reschedule', false],
+            'cancel a withdrawn slot' => ['cancel', true],
+            'reschedule a withdrawn slot' => ['reschedule', true],
+        ];
+    }
+
+    #[DataProvider('invalidDaylightSavingTimes')]
+    public function test_a_dated_window_rejects_ambiguous_and_missing_local_times(string $date, string $start): void
+    {
+        $schedule = DoctorWeeklyAvailability::factory()->create(['timezone' => 'America/New_York']);
+        $this->withToken($schedule->doctor->createToken('schedule')->plainTextToken);
+
+        $this->putJson("/api/me/availability/dates/{$date}", $this->window(start: $start, end: '04:00'))
+            ->assertUnprocessable()->assertJsonValidationErrors('start_time');
+        $this->assertDatabaseCount('doctor_availabilities', 0);
+        $this->assertDatabaseCount('doctor_slots', 0);
+    }
+
+    /** @return array<string, array{string, string}> */
+    public static function invalidDaylightSavingTimes(): array
+    {
+        return [
+            'spring gap' => ['2030-03-10', '02:30'],
+            'autumn overlap' => ['2030-11-03', '01:30'],
+        ];
     }
 
     public function test_a_doctor_can_save_a_sunday_window_and_retry_without_changing_slot_ids(): void

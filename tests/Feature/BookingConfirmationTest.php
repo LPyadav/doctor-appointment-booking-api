@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use App\Jobs\SendBookingConfirmation;
+use App\Enums\AppointmentNotificationType;
 use App\Mail\BookingConfirmationMail;
 use App\Models\DoctorSlot;
 use App\Models\User;
@@ -54,6 +55,7 @@ class BookingConfirmationTest extends TestCase
             self::assertSame(SendBookingConfirmation::NOTIFICATION_TYPE, $notification->type);
             self::assertSame([
                 'appointment_id' => $response->json('data.id'),
+                'appointment_version' => 0,
                 'booking_reference' => $reference,
                 'doctor_id' => $slot->doctor_id,
                 'doctor_name' => $originalDoctorName,
@@ -90,11 +92,10 @@ class BookingConfirmationTest extends TestCase
         Mail::assertSent(BookingConfirmationMail::class, static function (BookingConfirmationMail $mail) use (
             $patient,
             $reference,
-            $originalDoctorName,
         ): bool {
             $mail->assertHasSubject('Appointment booking confirmation');
             $mail->assertSeeInHtml($reference);
-            $mail->assertSeeInHtml($originalDoctorName);
+            $mail->assertSeeInHtml('Updated Doctor Name');
 
             return $mail->hasTo($patient->email);
         });
@@ -235,6 +236,86 @@ class BookingConfirmationTest extends TestCase
 
         $this->assertDatabaseCount('notifications', 1);
         $this->assertDatabaseCount('jobs', 0);
+        Mail::assertNothingSent();
+    }
+
+    public function test_queued_confirmation_is_skipped_after_rescheduling_and_the_new_email_is_sent_once(): void
+    {
+        $patient = User::factory()->create();
+        $slot = DoctorSlot::factory()->create();
+        $target = DoctorSlot::factory()->for($slot->availability, 'availability')->create([
+            'starts_at' => $slot->ends_at,
+            'ends_at' => $slot->ends_at->addHour(),
+        ]);
+        $this->withToken($patient->createToken('booking')->plainTextToken);
+        $booking = $this->postJson('/api/appointments', ['doctor_slot_id' => $slot->id])->assertCreated();
+        $path = '/api/appointments/'.$booking->json('data.id');
+        $this->postJson($path.'/reschedule', ['target_slot_id' => $target->id])->assertOk();
+
+        $this->artisan('queue:work', ['connection' => 'database', '--once' => true])->assertSuccessful();
+        Mail::assertNothingSent();
+        $this->artisan('queue:work', ['connection' => 'database', '--once' => true])->assertSuccessful();
+
+        $notice = $patient->notifications()->where('type', AppointmentNotificationType::Rescheduled->value)->sole();
+        (new SendBookingConfirmation($notice->id))->handle();
+        Mail::assertSent(BookingConfirmationMail::class, static function (BookingConfirmationMail $mail) use ($patient, $target): bool {
+            $mail->assertHasSubject('Appointment rescheduled');
+            $mail->assertSeeInHtml($target->starts_at->toIso8601String());
+
+            return $mail->hasTo($patient->email);
+        });
+        Mail::assertSentCount(1);
+        $this->assertDatabaseCount('jobs', 0);
+    }
+
+    public function test_queued_confirmation_is_skipped_after_cancellation_and_the_cancellation_is_sent(): void
+    {
+        $patient = User::factory()->create();
+        $slot = DoctorSlot::factory()->create();
+        $this->withToken($patient->createToken('booking')->plainTextToken);
+        $booking = $this->postJson('/api/appointments', ['doctor_slot_id' => $slot->id])->assertCreated();
+        $this->postJson('/api/appointments/'.$booking->json('data.id').'/cancel', ['reason' => 'No longer needed.'])
+            ->assertOk();
+
+        $this->artisan('queue:work', ['connection' => 'database', '--once' => true])->assertSuccessful();
+        Mail::assertNothingSent();
+        $this->artisan('queue:work', ['connection' => 'database', '--once' => true])->assertSuccessful();
+
+        Mail::assertSent(BookingConfirmationMail::class, static function (BookingConfirmationMail $mail) use ($patient): bool {
+            $mail->assertHasSubject('Appointment cancelled');
+
+            return $mail->hasTo($patient->email);
+        });
+        Mail::assertSentCount(1);
+    }
+
+    public function test_a_failed_delivery_is_requeued_after_the_delay_and_retry_is_bounded(): void
+    {
+        $this->freezeSecond();
+        $patient = User::factory()->create();
+        $slot = DoctorSlot::factory()->create();
+        $this->withToken($patient->createToken('booking')->plainTextToken)
+            ->postJson('/api/appointments', ['doctor_slot_id' => $slot->id])->assertCreated();
+        $notification = $patient->notifications()->sole();
+        $job = new SendBookingConfirmation($notification->id);
+
+        for ($batch = 1; $batch <= 3; $batch++) {
+            self::assertSame(1, DB::table('jobs')->delete());
+            $job->failed(new RuntimeException('Mail transport exhausted its attempts.'));
+            $this->artisan('booking:retry-confirmations')->assertSuccessful();
+            $this->assertDatabaseCount('jobs', 0);
+            $this->assertDatabaseHas('notifications', [
+                'id' => $notification->id,
+                'email_delivery_failures' => $batch,
+                'email_dispatch_pending' => $batch < 3,
+            ]);
+
+            $this->travel(5)->minutes();
+            $this->artisan('booking:retry-confirmations')->assertSuccessful();
+            $this->artisan('booking:retry-confirmations')->assertSuccessful();
+            $this->assertDatabaseCount('jobs', $batch < 3 ? 1 : 0);
+        }
+
         Mail::assertNothingSent();
     }
 }

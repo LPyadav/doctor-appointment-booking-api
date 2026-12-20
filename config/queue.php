@@ -2,6 +2,8 @@
 
 return [
 
+    'appointment_outbox_connection' => env('APPOINTMENT_OUTBOX_QUEUE', 'database'),
+
     /*
     |--------------------------------------------------------------------------
     | Default Queue Connection Name

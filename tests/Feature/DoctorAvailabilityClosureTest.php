@@ -42,7 +42,7 @@ class DoctorAvailabilityClosureTest extends TestCase
 
         $this->authenticate($schedule->doctor);
         $closed = $this->putJson(self::CLOSURE_URL, ['doctor_id' => $other->doctor_id, 'date' => '2030-01-07'])
-            ->assertOk()
+            ->assertCreated()
             ->assertJsonPath('data.doctor_id', $schedule->doctor_id)
             ->assertJsonPath('data.date', self::SUNDAY)
             ->assertJsonPath('data.timezone', 'Asia/Kolkata')
@@ -78,24 +78,24 @@ class DoctorAvailabilityClosureTest extends TestCase
         $this->assertDatabaseCount('doctor_slots', 1);
     }
 
-    public function test_manual_dated_availability_skips_crossing_slots_and_allows_the_open_boundary(): void
+    public function test_manual_dated_availability_respects_a_closure_on_the_same_local_day(): void
     {
         $schedule = DoctorWeeklyAvailability::factory()->create();
         $this->authenticate($schedule->doctor);
-        $this->putJson(self::CLOSURE_URL)->assertOk();
+        $this->putJson(self::CLOSURE_URL)->assertCreated();
 
-        $this->putJson('/api/me/availability/dates/2030-01-05', [
-            'start_time' => '17:00',
-            'end_time' => '19:00',
-            'slot_duration_minutes' => 60,
-        ])->assertOk();
         $this->putJson('/api/me/availability/dates/2030-01-06', [
-            'start_time' => '17:30',
-            'end_time' => '19:30',
+            'start_time' => '05:00',
+            'end_time' => '07:00',
+            'slot_duration_minutes' => 60,
+        ])->assertOk();
+        $this->putJson('/api/me/availability/dates/2030-01-07', [
+            'start_time' => '00:00',
+            'end_time' => '02:00',
             'slot_duration_minutes' => 60,
         ])->assertOk();
 
-        self::assertSame(['2030-01-05 17:00:00', '2030-01-06 18:30:00'], $this->publishedStarts($schedule->doctor));
+        self::assertSame(['2030-01-06 18:30:00', '2030-01-06 19:30:00'], $this->publishedStarts($schedule->doctor));
         $this->assertDatabaseCount('doctor_slots', 2);
     }
 
@@ -116,7 +116,7 @@ class DoctorAvailabilityClosureTest extends TestCase
         $reference = $appointment->booking_reference;
 
         $this->authenticate($schedule->doctor);
-        $this->putJson(self::CLOSURE_URL)->assertOk();
+        $this->putJson(self::CLOSURE_URL)->assertCreated();
 
         self::assertSame(AppointmentStatus::Scheduled, $appointment->refresh()->status);
         self::assertSame($reference, $appointment->booking_reference);
@@ -164,7 +164,7 @@ class DoctorAvailabilityClosureTest extends TestCase
         $this->putJson('/api/me/availability/closures/2030-02-30')->assertUnprocessable()->assertJsonValidationErrors('date');
         $this->putJson('/api/me/availability/closures/2030-01-05')->assertUnprocessable()->assertJsonValidationErrors('date');
         $this->assertDatabaseCount('doctor_availability_closures', 0);
-        $this->putJson(self::CLOSURE_URL)->assertOk();
+        $this->putJson(self::CLOSURE_URL)->assertCreated();
     }
 
     public function test_a_date_with_an_unrepresentable_next_day_is_rejected_without_saving_a_closure(): void
@@ -196,7 +196,7 @@ class DoctorAvailabilityClosureTest extends TestCase
         $this->authenticate(User::factory()->doctor()->create());
 
         $this->putJson('/api/me/availability/closures/9999-12-30')
-            ->assertOk()
+            ->assertCreated()
             ->assertJsonPath('data.starts_at', '9999-12-30T00:00:00+00:00')
             ->assertJsonPath('data.ends_at', '9999-12-31T00:00:00+00:00');
     }
@@ -206,7 +206,7 @@ class DoctorAvailabilityClosureTest extends TestCase
         $doctor = User::factory()->doctor()->create();
         $this->authenticate($doctor);
 
-        $this->putJson(self::CLOSURE_URL)->assertOk()
+        $this->putJson(self::CLOSURE_URL)->assertCreated()
             ->assertJsonPath('data.timezone', 'UTC')
             ->assertJsonPath('data.starts_at', '2030-01-06T00:00:00+00:00')
             ->assertJsonPath('data.ends_at', '2030-01-07T00:00:00+00:00');
@@ -217,7 +217,7 @@ class DoctorAvailabilityClosureTest extends TestCase
         $schedule = DoctorWeeklyAvailability::factory()->create(['timezone' => 'America/New_York']);
         $this->authenticate($schedule->doctor);
         $path = '/api/me/availability/closures/2030-03-10';
-        $closure = $this->putJson($path)->assertOk()
+        $closure = $this->putJson($path)->assertCreated()
             ->assertJsonPath('data.starts_at', '2030-03-10T05:00:00+00:00')
             ->assertJsonPath('data.ends_at', '2030-03-11T04:00:00+00:00');
 

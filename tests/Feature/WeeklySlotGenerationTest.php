@@ -69,9 +69,11 @@ class WeeklySlotGenerationTest extends TestCase
 
         $this->authenticate(User::factory()->create());
         $saturday = "/api/doctors/{$schedule->doctor_id}/slots?date=2030-01-05";
-        $this->getJson($saturday)->assertOk()->assertJsonPath('data.0.id', $source->getKey());
-        $booking = $this->postJson('/api/appointments', ['doctor_slot_id' => $source->getKey()])->assertCreated();
+        $sunday = "/api/doctors/{$schedule->doctor_id}/slots?date=".self::SUNDAY;
         $this->getJson($saturday)->assertOk()->assertJsonCount(0, 'data');
+        $this->getJson($sunday)->assertOk()->assertJsonCount(2, 'data')->assertJsonPath('data.0.id', $source->getKey());
+        $booking = $this->postJson('/api/appointments', ['doctor_slot_id' => $source->getKey()])->assertCreated();
+        $this->getJson($sunday)->assertOk()->assertJsonCount(1, 'data')->assertJsonPath('data.0.id', $target->getKey());
 
         $appointmentId = $booking->json('data.id');
         $this->postJson("/api/appointments/{$appointmentId}/reschedule", ['target_slot_id' => $target->getKey()])
@@ -79,11 +81,11 @@ class WeeklySlotGenerationTest extends TestCase
             ->assertJsonPath('data.booking_reference', $booking->json('data.booking_reference'))
             ->assertJsonPath('data.doctor_slot_id', $target->getKey());
 
-        $this->getJson($saturday)->assertOk()->assertJsonPath('data.0.id', $source->getKey());
+        $this->getJson($sunday)->assertOk()->assertJsonCount(1, 'data')->assertJsonPath('data.0.id', $source->getKey());
         $this->postJson("/api/appointments/{$appointmentId}/cancel", ['reason' => 'Plans changed.'])->assertOk();
-        $this->getJson("/api/doctors/{$schedule->doctor_id}/slots?date=".self::SUNDAY)
+        $this->getJson($sunday)
             ->assertOk()
-            ->assertJsonPath('data.0.id', $target->getKey());
+            ->assertJsonCount(2, 'data')->assertJsonPath('data.1.id', $target->getKey());
     }
 
     public function test_closed_dates_and_slots_starting_now_or_in_the_past_are_skipped(): void

@@ -14,3 +14,4 @@ Artisan::command('inspire', function () {
 
 Schedule::command(RetryBookingConfirmations::class)->everyMinute();
 Schedule::command(GenerateRollingDoctorSlots::class)->hourly()->onOneServer()->withoutOverlapping(60);
+Schedule::command('sanctum:prune-expired --hours=24')->daily()->onOneServer();

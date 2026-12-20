@@ -16,7 +16,7 @@ class AppointmentResource extends JsonResource
     /**
      * @return array{id: int, booking_reference: string, doctor_id: int, doctor_slot_id: int, starts_at: string,
      *     ends_at: string, status: string, booked_for: string, attendee: array{name: string|null, relationship: string|null}|null,
-     *     cancelled_at?: string|null, cancellation_reason?: string|null}
+     *     patient?: array{id: int, name: string}, cancelled_at?: string|null, cancellation_reason?: string|null}
      */
     public function toArray(Request $request): array
     {
@@ -38,6 +38,10 @@ class AppointmentResource extends JsonResource
         if ($this->status === AppointmentStatus::Cancelled) {
             $data['cancelled_at'] = $this->cancelled_at?->toIso8601String();
             $data['cancellation_reason'] = $this->cancellation_reason;
+        }
+
+        if ($this->resource->relationLoaded('patient')) {
+            $data['patient'] = ['id' => $this->patient->id, 'name' => $this->patient->name];
         }
 
         return $data;
