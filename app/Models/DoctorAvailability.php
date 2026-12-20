@@ -11,7 +11,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
-#[Fillable(['starts_at', 'ends_at', 'slot_duration_minutes'])]
+#[Fillable(['starts_at', 'ends_at', 'slot_duration_minutes', 'weekly_date'])]
 class DoctorAvailability extends Model
 {
     /** @use HasFactory<DoctorAvailabilityFactory> */
