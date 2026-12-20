@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace App\Models;
 
 use App\Enums\AppointmentStatus;
+use App\Enums\AttendeeRelationship;
+use App\Enums\BookingFor;
 use Database\Factories\AppointmentFactory;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Attributes\Scope;
@@ -15,7 +17,15 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 
-#[Fillable(['doctor_slot_id', 'status', 'cancelled_at', 'cancellation_reason'])]
+#[Fillable([
+    'doctor_slot_id',
+    'booked_for',
+    'attendee_name',
+    'attendee_relationship',
+    'status',
+    'cancelled_at',
+    'cancellation_reason',
+])]
 class Appointment extends Model
 {
     /** @use HasFactory<AppointmentFactory> */
@@ -23,7 +33,7 @@ class Appointment extends Model
     use HasUlids;
 
     /** @var array<string, string> */
-    protected $attributes = ['status' => 'scheduled'];
+    protected $attributes = ['status' => 'scheduled', 'booked_for' => 'self'];
 
     /** @return list<string> */
     public function uniqueIds(): array
@@ -62,6 +72,8 @@ class Appointment extends Model
     {
         return [
             'status' => AppointmentStatus::class,
+            'booked_for' => BookingFor::class,
+            'attendee_relationship' => AttendeeRelationship::class,
             'cancelled_at' => 'immutable_datetime',
         ];
     }

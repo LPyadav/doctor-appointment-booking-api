@@ -113,8 +113,12 @@ class BookingConfirmationTest extends TestCase
 
         try {
             $this->withToken($patient->createToken('booking')->plainTextToken)
-                ->postJson('/api/appointments', ['doctor_slot_id' => $slot->getKey()])
-                ->assertCreated();
+                ->postJson('/api/appointments', [
+                    'doctor_slot_id' => $slot->getKey(),
+                    'booked_for' => 'other',
+                    'attendee' => ['name' => 'Asha Patel', 'relationship' => 'family_member'],
+                ])->assertCreated();
+            $this->assertDatabaseHas('appointments', ['booked_for' => 'other', 'attendee_name' => 'Asha Patel']);
 
             $this->assertDatabaseCount('notifications', 1);
             $this->assertDatabaseCount('jobs', 0);
@@ -143,8 +147,11 @@ class BookingConfirmationTest extends TestCase
         Auth::forgetGuards();
 
         $this->withToken($otherPatient->createToken('booking')->plainTextToken)
-            ->postJson('/api/appointments', $payload)
-            ->assertConflict();
+            ->postJson('/api/appointments', [
+                ...$payload,
+                'booked_for' => 'other',
+                'attendee' => ['name' => 'Asha Patel', 'relationship' => 'friend'],
+            ])->assertConflict();
 
         $this->assertDatabaseCount('appointments', 1);
         $this->assertDatabaseCount('slot_reservations', 1);

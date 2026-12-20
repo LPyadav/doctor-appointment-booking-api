@@ -43,7 +43,11 @@ class AppointmentController extends Controller
     {
         /** @var User $patient */
         $patient = $request->user();
-        $appointment = $this->appointments->book($patient, (int) $request->validated('doctor_slot_id'));
+        $appointment = $this->appointments->book(
+            $patient,
+            (int) $request->validated('doctor_slot_id'),
+            $request->attendee(),
+        );
 
         return $this->responses->success(new AppointmentResource($appointment), status: Response::HTTP_CREATED);
     }

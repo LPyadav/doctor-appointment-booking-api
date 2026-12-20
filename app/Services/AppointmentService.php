@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace App\Services;
 
 use App\Enums\AppointmentStatus;
+use App\Enums\AttendeeRelationship;
+use App\Enums\BookingFor;
 use App\Enums\UserRole;
 use App\Exceptions\AppointmentCancellationConflictException;
 use App\Exceptions\AppointmentRescheduleConflictException;
@@ -39,11 +41,12 @@ final class AppointmentService
             ->paginate(50);
     }
 
-    public function book(User $patient, int $slotId): Appointment
+    /** @param array{name: string, relationship: AttendeeRelationship}|null $attendee */
+    public function book(User $patient, int $slotId, ?array $attendee = null): Appointment
     {
         $doctorId = DoctorSlot::query()->findOrFail($slotId, ['doctor_id'])->doctor_id;
 
-        return DB::transaction(function () use ($patient, $slotId, $doctorId): Appointment {
+        return DB::transaction(function () use ($patient, $slotId, $doctorId, $attendee): Appointment {
             // Schedule edits and booking take locks in the same order.
             $doctor = User::query()
                 ->where('role', UserRole::Doctor)
@@ -63,7 +66,12 @@ final class AppointmentService
                 throw new AppointmentSlotUnavailableException();
             }
 
-            $appointment = $patient->appointments()->create(['doctor_slot_id' => $slot->getKey()]);
+            $appointment = $patient->appointments()->create([
+                'doctor_slot_id' => $slot->getKey(),
+                'booked_for' => $attendee === null ? BookingFor::Self : BookingFor::Other,
+                'attendee_name' => $attendee['name'] ?? null,
+                'attendee_relationship' => $attendee['relationship'] ?? null,
+            ]);
 
             try {
                 $appointment->reservation()->create(['doctor_slot_id' => $slot->getKey()]);
