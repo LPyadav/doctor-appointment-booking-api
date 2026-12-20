@@ -4,12 +4,15 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers;
 
+use App\Http\Requests\CloseDoctorAvailabilityDateRequest;
 use App\Http\Requests\UpdateDatedAvailabilityRequest;
 use App\Http\Requests\UpdateWeeklyAvailabilityRequest;
+use App\Http\Resources\DoctorAvailabilityClosureResource;
 use App\Http\Resources\DoctorAvailabilityResource;
 use App\Http\Resources\DoctorWeeklyAvailabilityResource;
 use App\Http\Responses\ApiResponse;
 use App\Models\User;
+use App\Services\DoctorAvailabilityClosureService;
 use App\Services\DoctorAvailabilityService;
 use App\Services\DoctorWeeklyAvailabilityService;
 use Illuminate\Http\JsonResponse;
@@ -37,6 +40,17 @@ class DoctorAvailabilityController extends Controller
         );
 
         return $this->responses->success(new DoctorAvailabilityResource($availability), status: Response::HTTP_OK);
+    }
+
+    public function closeDate(
+        CloseDoctorAvailabilityDateRequest $request,
+        DoctorAvailabilityClosureService $closures,
+    ): JsonResponse {
+        /** @var User $doctor */
+        $doctor = $request->user();
+        $closure = $closures->closeDate($doctor, $request->validated('date'));
+
+        return $this->responses->success(new DoctorAvailabilityClosureResource($closure), status: Response::HTTP_OK);
     }
 
     public function showWeekly(Request $request, DoctorWeeklyAvailabilityService $availability): JsonResponse

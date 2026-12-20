@@ -216,6 +216,58 @@ class ConcurrentAppointmentBookingTest extends TestCase
         $this->assertDatabaseCount('jobs', 1);
     }
 
+    public function test_a_date_closure_committing_first_rejects_a_waiting_booking(): void
+    {
+        $slot = DoctorSlot::factory()->create();
+        $patient = User::factory()->create();
+        $closureToken = $slot->doctor->createToken('availability-closure')->plainTextToken;
+        $date = $slot->starts_at->toDateString();
+        $bookingWorker = $this->requestWorker($patient, 'POST', '/api/appointments', ['doctor_slot_id' => $slot->id]);
+
+        [, $booking] = $this->commitWhileWorkerWaits(
+            fn (): TestResponse => $this->withToken($closureToken)
+                ->putJson('/api/me/availability/closures/'.$date)
+                ->assertOk()->assertJsonPath('data.date', $date),
+            $bookingWorker,
+        );
+
+        self::assertSame(409, $booking['status']);
+        self::assertNotNull($slot->refresh()->withdrawn_at);
+        $this->assertDatabaseCount('appointments', 0);
+        $this->assertDatabaseCount('slot_reservations', 0);
+        $this->assertDatabaseCount('notifications', 0);
+        $this->assertDatabaseCount('jobs', 0);
+    }
+
+    public function test_a_booking_committing_first_keeps_its_reservation_when_the_date_closes(): void
+    {
+        $slot = DoctorSlot::factory()->create();
+        $patient = User::factory()->create();
+        $bookingToken = $patient->createToken('concurrent-booking')->plainTextToken;
+        $date = $slot->starts_at->toDateString();
+        $closureWorker = $this->requestWorker($slot->doctor, 'PUT', '/api/me/availability/closures/'.$date, []);
+
+        [$booking, $closure] = $this->commitWhileWorkerWaits(
+            fn (): TestResponse => $this->withToken($bookingToken)
+                ->postJson('/api/appointments', ['doctor_slot_id' => $slot->id])->assertCreated(),
+            $closureWorker,
+        );
+
+        $appointmentId = $booking->json('data.id');
+        self::assertSame(200, $closure['status']);
+        self::assertSame($date, $closure['body']['data']['date']);
+        self::assertNotNull($slot->refresh()->withdrawn_at);
+        $this->assertDatabaseHas('appointments', [
+            'id' => $appointmentId,
+            'doctor_slot_id' => $slot->id,
+            'booking_reference' => $booking->json('data.booking_reference'),
+            'status' => 'scheduled',
+        ]);
+        $this->assertDatabaseHas('slot_reservations', ['appointment_id' => $appointmentId, 'doctor_slot_id' => $slot->id]);
+        $this->assertDatabaseCount('notifications', 1);
+        $this->assertDatabaseCount('jobs', 1);
+    }
+
     /** @return array{start_time: string, end_time: string, slot_duration_minutes: int} */
     private function replacementWindow(DoctorSlot $slot): array
     {

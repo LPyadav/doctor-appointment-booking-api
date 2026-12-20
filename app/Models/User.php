@@ -36,6 +36,12 @@ class User extends Authenticatable
         return $this->hasOne(DoctorWeeklyAvailability::class, 'doctor_id');
     }
 
+    /** @return HasMany<DoctorAvailabilityClosure, $this> */
+    public function availabilityClosures(): HasMany
+    {
+        return $this->hasMany(DoctorAvailabilityClosure::class, 'doctor_id');
+    }
+
     /** @return HasMany<Appointment, $this> */
     public function appointments(): HasMany
     {
