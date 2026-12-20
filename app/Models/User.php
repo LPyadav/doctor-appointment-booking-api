@@ -9,6 +9,7 @@ use Database\Factories\UserFactory;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Attributes\Hidden;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
+use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Foundation\Auth\User as Authenticatable;
@@ -40,6 +41,13 @@ class User extends Authenticatable
     public function availabilityClosures(): HasMany
     {
         return $this->hasMany(DoctorAvailabilityClosure::class, 'doctor_id');
+    }
+
+    /** @return BelongsToMany<User, $this> */
+    public function receptionists(): BelongsToMany
+    {
+        return $this->belongsToMany(self::class, 'doctor_receptionists', 'doctor_id', 'receptionist_id')
+            ->withTimestamps();
     }
 
     /** @return HasMany<Appointment, $this> */

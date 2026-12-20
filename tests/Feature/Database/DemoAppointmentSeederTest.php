@@ -37,6 +37,11 @@ class DemoAppointmentSeederTest extends TestCase
             'email' => 'second.patient@appointments.test',
             'role' => UserRole::Patient->value,
         ]);
+        $this->assertDatabaseHas('users', [
+            'email' => 'receptionist@appointments.test',
+            'role' => UserRole::Receptionist->value,
+        ]);
+        $this->assertDatabaseCount('doctor_receptionists', 0);
         self::assertSame(60, $availability->slot_duration_minutes);
         self::assertSame('2026-12-21 09:00:00', $availability->starts_at->toDateTimeString());
         self::assertSame('2026-12-21 13:00:00', $availability->ends_at->toDateTimeString());
@@ -53,7 +58,7 @@ class DemoAppointmentSeederTest extends TestCase
         $this->seed();
         $this->seed();
 
-        $this->assertDatabaseCount('users', 3);
+        $this->assertDatabaseCount('users', 4);
         $this->assertDatabaseCount('doctor_availabilities', 1);
         $this->assertDatabaseCount('doctor_slots', 4);
         $this->assertDatabaseCount('appointments', 0);

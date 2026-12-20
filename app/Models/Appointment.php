@@ -7,6 +7,8 @@ namespace App\Models;
 use App\Enums\AppointmentStatus;
 use Database\Factories\AppointmentFactory;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
+use Illuminate\Database\Eloquent\Attributes\Scope;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Concerns\HasUlids;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
@@ -45,6 +47,14 @@ class Appointment extends Model
     public function reservation(): HasOne
     {
         return $this->hasOne(SlotReservation::class);
+    }
+
+    /** @param Builder<Appointment> $query */
+    #[Scope]
+    protected function assignedToReceptionist(Builder $query, User $receptionist): void
+    {
+        $query->whereHas('slot.doctor.receptionists', static fn (Builder $users): Builder =>
+            $users->whereKey($receptionist->getKey()));
     }
 
     /** @return array<string, string> */

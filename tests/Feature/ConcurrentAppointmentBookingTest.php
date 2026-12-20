@@ -301,6 +301,38 @@ class ConcurrentAppointmentBookingTest extends TestCase
         }
     }
 
+    public function test_revoking_receptionist_access_rejects_an_edit_waiting_for_the_doctor_lock(): void
+    {
+        $slot = DoctorSlot::factory()->create();
+        $receptionist = User::factory()->receptionist()->create();
+        $slot->doctor->receptionists()->attach($receptionist);
+        $appointment = Appointment::factory()->for($slot, 'slot')->create();
+        $reservation = SlotReservation::factory()->for($appointment)->create();
+        $doctorToken = $slot->doctor->createToken('doctor')->plainTextToken;
+
+        try {
+            $editWorker = $this->requestWorker(
+                $receptionist,
+                'POST',
+                "/api/appointments/{$appointment->id}/cancel",
+                ['reason' => 'Cancelled at patient request.'],
+            );
+            [, $edit] = $this->commitWhileWorkerWaits(
+                fn (): TestResponse => $this->withToken($doctorToken)
+                    ->deleteJson("/api/me/receptionists/{$receptionist->id}")->assertNoContent(),
+                $editWorker,
+            );
+
+            self::assertSame(403, $edit['status']);
+            $this->assertDatabaseHas('appointments', ['id' => $appointment->id, 'status' => 'scheduled']);
+            $this->assertModelExists($reservation);
+            $this->assertDatabaseCount('doctor_receptionists', 0);
+        } finally {
+            $receptionist->tokens()->delete();
+            $receptionist->delete();
+        }
+    }
+
     /** @return array{start_time: string, end_time: string, slot_duration_minutes: int} */
     private function replacementWindow(DoctorSlot $slot): array
     {

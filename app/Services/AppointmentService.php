@@ -15,6 +15,7 @@ use App\Models\DoctorSlot;
 use App\Models\User;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Str;
@@ -26,6 +27,16 @@ final class AppointmentService
         private readonly BookingConfirmationQueue $confirmations,
         private readonly DoctorAvailabilityService $availability,
     ) {
+    }
+
+    /** @return LengthAwarePaginator<int, Appointment> */
+    public function listForReceptionist(User $receptionist): LengthAwarePaginator
+    {
+        return Appointment::query()
+            ->assignedToReceptionist($receptionist)
+            ->with('slot')
+            ->orderByDesc('id')
+            ->paginate(50);
     }
 
     public function book(User $patient, int $slotId): Appointment
@@ -81,14 +92,14 @@ final class AppointmentService
         }, attempts: 3);
     }
 
-    public function cancel(User $patient, Appointment $appointment, string $reason): Appointment
+    public function cancel(User $actor, Appointment $appointment, string $reason): Appointment
     {
         $doctorId = $appointment->slot()->firstOrFail(['doctor_id'])->doctor_id;
 
-        return DB::transaction(function () use ($patient, $appointment, $reason, $doctorId): Appointment {
+        return DB::transaction(function () use ($actor, $appointment, $reason, $doctorId): Appointment {
             $doctor = User::query()->lockForUpdate()->findOrFail($doctorId, ['id']);
             $lockedAppointment = Appointment::query()->lockForUpdate()->findOrFail($appointment->getKey());
-            Gate::forUser($patient)->authorize('cancel', $lockedAppointment);
+            Gate::forUser($actor)->authorize('cancel', $lockedAppointment);
 
             $sourceSlot = $lockedAppointment->slot()->where('doctor_id', $doctorId)
                 ->firstOrFail(['id', 'starts_at', 'ends_at']);
@@ -120,14 +131,14 @@ final class AppointmentService
         }, attempts: 3);
     }
 
-    public function reschedule(User $patient, Appointment $appointment, int $targetSlotId): Appointment
+    public function reschedule(User $actor, Appointment $appointment, int $targetSlotId): Appointment
     {
         $doctorId = $appointment->slot()->firstOrFail(['doctor_id'])->doctor_id;
 
-        return DB::transaction(function () use ($patient, $appointment, $targetSlotId, $doctorId): Appointment {
+        return DB::transaction(function () use ($actor, $appointment, $targetSlotId, $doctorId): Appointment {
             $doctor = User::query()->lockForUpdate()->findOrFail($doctorId, ['id']);
             $lockedAppointment = Appointment::query()->lockForUpdate()->findOrFail($appointment->getKey());
-            Gate::forUser($patient)->authorize('reschedule', $lockedAppointment);
+            Gate::forUser($actor)->authorize('reschedule', $lockedAppointment);
 
             if ($lockedAppointment->status !== AppointmentStatus::Scheduled) {
                 throw new AppointmentRescheduleConflictException('Only scheduled appointments can be rescheduled.');
