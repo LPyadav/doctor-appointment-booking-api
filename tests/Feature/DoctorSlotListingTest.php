@@ -51,6 +51,13 @@ class DoctorSlotListingTest extends TestCase
         $this->withToken($patient->createToken('slots')->plainTextToken)
             ->getJson($this->url($doctor).'?date='.self::DATE)
             ->assertOk()
+            ->assertJsonPath('status', 200)
+            ->assertJsonPath('message', 'Available slots retrieved.')
+            ->assertJsonStructure([
+                'data',
+                'links' => ['first', 'last', 'prev', 'next'],
+                'meta' => ['current_page', 'per_page', 'total'],
+            ])
             ->assertJsonCount(2, 'data')
             ->assertJsonPath('data.0.id', $earlier->getKey())
             ->assertJsonPath('data.0.starts_at', '2030-01-06T12:00:00+00:00')

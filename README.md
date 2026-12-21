@@ -218,14 +218,37 @@ $slotsAfterCancel | Format-Table id, starts_at -AutoSize
 
 Filter appointment lists with `doctor_id`, `status`, `starts_from` (inclusive), and `starts_before` (exclusive). A plain date such as `2030-01-06` starts at midnight UTC. Use an ISO 8601 timestamp with an offset, such as `2030-01-06T09:00:00+05:30`, for a specific time. Use `sort=starts_at` or `sort=-starts_at` and `per_page=1` to `100` (default 50).
 
+### Response format
+
+Successful JSON responses include `status`, `message`, and `data`. The numeric `status` matches the HTTP status. For example, a new booking returns `201` with the message `Appointment booked.`. Paginated lists also include `links` and `meta`. A `204 No Content` response has an empty body.
+
+API errors use `application/problem+json` and follow [RFC 9457 Problem Details](https://www.rfc-editor.org/rfc/rfc9457.html). The `status` field matches the HTTP status. `detail` describes the error and `message` mirrors it for existing clients. Validation failures also include an `errors` map keyed by field name.
+
+For example, cancelling an appointment without a reason returns HTTP `422`.
+
+```json
+{
+  "type": "about:blank",
+  "title": "Unprocessable Content",
+  "status": 422,
+  "detail": "The reason field is required.",
+  "message": "The reason field is required.",
+  "errors": {
+    "reason": ["The reason field is required."]
+  }
+}
+```
+
 | Error | When it occurs |
 | --- | --- |
 | `401 Unauthorized` | Invalid credentials, or a missing, expired, revoked, or invalid token |
 | `403 Forbidden` | The account lacks the required role, appointment ownership, or receptionist grant |
 | `404 Not Found` | The requested route or resource does not exist |
+| `405 Method Not Allowed` | The route exists for another HTTP method. The `Allow` header lists the supported methods. |
 | `409 Conflict` | The slot is taken, withdrawn, or has started. It also covers the upcoming booking cap, appointments that can no longer be changed, or conflicting dated windows. Refresh the slot list after a slot conflict. |
 | `422 Unprocessable Content` | Invalid input, an unknown slot ID, or a reschedule to the current slot or a different doctor |
-| `429 Too Many Requests` | Login exceeds 10 requests per minute per IP address or email, or booking exceeds 20 attempts per minute per signed-in account |
+| `429 Too Many Requests` | Login exceeds 10 requests per minute per IP address or email, or booking exceeds 20 attempts per minute per signed-in account. See `Retry-After` for the wait time. |
+| `500 Internal Server Error` | An unexpected failure occurred. Diagnostic details are logged on the server. |
 
 ## Business rules and design decisions
 

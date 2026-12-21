@@ -29,7 +29,7 @@ class AuthTokenController extends Controller
             'token' => $issuedToken->plainTextToken,
             'token_type' => 'Bearer',
             'expires_at' => $issuedToken->accessToken->expires_at->toIso8601String(),
-        ], headers: ['Cache-Control' => 'no-store']);
+        ], headers: ['Cache-Control' => 'no-store'], message: 'Signed in.');
     }
 
     public function destroy(Request $request): Response

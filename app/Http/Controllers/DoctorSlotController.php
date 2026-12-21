@@ -26,6 +26,6 @@ class DoctorSlotController extends Controller
 
         $slots = $this->availability->listBookableSlots($doctor, $request->requestedDate());
 
-        return $this->responses->success(DoctorSlotResource::collection($slots));
+        return $this->responses->success(DoctorSlotResource::collection($slots), message: 'Available slots retrieved.');
     }
 }
