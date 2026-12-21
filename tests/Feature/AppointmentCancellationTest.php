@@ -123,7 +123,7 @@ class AppointmentCancellationTest extends TestCase
             ->assertJsonPath('data.0.id', $newSlot->getKey());
     }
 
-    public function test_guests_other_patients_and_the_doctor_cannot_cancel_an_owners_booking(): void
+    public function test_guests_other_patients_and_unrelated_doctors_cannot_cancel_a_booking(): void
     {
         $owner = User::factory()->create();
         $otherPatient = User::factory()->create();
@@ -136,11 +136,22 @@ class AppointmentCancellationTest extends TestCase
             ->assertForbidden();
 
         Auth::forgetGuards();
-        $this->withToken($appointment->slot->doctor->createToken('doctor')->plainTextToken)
+        $this->withToken(User::factory()->doctor()->create()->createToken('doctor')->plainTextToken)
             ->postJson($this->cancelUrl($appointment), $payload)
             ->assertForbidden();
 
         $this->assertBookingIntact($appointment);
+    }
+
+    public function test_the_treating_doctor_can_cancel_before_start_and_the_reservation_is_released(): void
+    {
+        $appointment = $this->newBooking(User::factory()->create());
+        $this->withToken($appointment->slot->doctor->createToken('doctor')->plainTextToken)
+            ->postJson($this->cancelUrl($appointment), ['reason' => 'Doctor unavailable.'])
+            ->assertOk()->assertJsonPath('data.cancellation_reason', 'Doctor unavailable.');
+
+        $this->assertDatabaseMissing('slot_reservations', ['appointment_id' => $appointment->id]);
+        $this->assertDatabaseHas('notifications', ['type' => 'appointment-cancelled', 'notifiable_id' => $appointment->patient_id]);
     }
 
     #[DataProvider('startOffsets')]

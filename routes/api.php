@@ -7,6 +7,7 @@ use App\Http\Controllers\AuthenticatedUserController;
 use App\Http\Controllers\AuthTokenController;
 use App\Http\Controllers\DoctorAvailabilityController;
 use App\Http\Controllers\DoctorDirectoryController;
+use App\Http\Controllers\DoctorPatientController;
 use App\Http\Controllers\DoctorReceptionistController;
 use App\Http\Controllers\DoctorSlotController;
 use App\Models\DoctorAvailabilityClosure;
@@ -50,13 +51,20 @@ Route::middleware('auth:sanctum')->group(function (): void {
     Route::get('/doctors/{doctor}/slots', [DoctorSlotController::class, 'index'])
         ->whereNumber('doctor')
         ->name('doctors.slots.index');
+    Route::get('/doctors/{doctor}/patients', [DoctorPatientController::class, 'index'])
+        ->whereNumber('doctor')
+        ->name('doctors.patients.index');
+    Route::post('/doctors/{doctor}/patients', [DoctorPatientController::class, 'store'])
+        ->whereNumber('doctor')
+        ->name('doctors.patients.store');
     Route::get('/appointments', [AppointmentController::class, 'index'])
         ->name('appointments.index');
     Route::get('/appointments/{appointment}', [AppointmentController::class, 'show'])
         ->whereNumber('appointment')
-        ->can('view', 'appointment')
         ->name('appointments.show');
-    Route::post('/appointments', [AppointmentController::class, 'store'])->name('appointments.store');
+    Route::post('/appointments', [AppointmentController::class, 'store'])
+        ->middleware('throttle:appointment-booking')
+        ->name('appointments.store');
     Route::post('/appointments/{appointment}/cancel', [AppointmentController::class, 'cancel'])
         ->whereNumber('appointment')
         ->name('appointments.cancel');

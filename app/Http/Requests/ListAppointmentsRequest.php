@@ -23,8 +23,8 @@ class ListAppointmentsRequest extends FormRequest
         return [
             'doctor_id' => ['sometimes', 'required', 'integer', 'min:1'],
             'status' => ['sometimes', 'required', Rule::enum(AppointmentStatus::class)],
-            'starts_from' => ['sometimes', 'required', 'date_format:Y-m-d\TH:i:sP'],
-            'starts_before' => ['sometimes', 'required', 'date_format:Y-m-d\TH:i:sP', ...($this->has('starts_from') ? ['after:starts_from'] : [])],
+            'starts_from' => ['sometimes', 'required', 'date_format:Y-m-d,Y-m-d\TH:i:sP'],
+            'starts_before' => ['sometimes', 'required', 'date_format:Y-m-d,Y-m-d\TH:i:sP', ...($this->has('starts_from') ? ['after:starts_from'] : [])],
             'sort' => ['sometimes', 'required', 'in:starts_at,-starts_at'],
             'per_page' => ['sometimes', 'required', 'integer', 'between:1,100'],
         ];

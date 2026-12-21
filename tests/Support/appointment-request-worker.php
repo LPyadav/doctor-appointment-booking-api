@@ -15,9 +15,10 @@ $app = require dirname(__DIR__, 2).'/bootstrap/app.php';
 $kernel = $app->make(Kernel::class);
 $kernel->bootstrap();
 
-/** @var array{method: string, path: string, payload: array<string, mixed>, token: string, patient_lock_id: int|null} $input */
+/** @var array{method: string, path: string, payload: array<string, mixed>, token: string, patient_lock_id: int|null, upcoming_limit: int} $input */
 $input = json_decode(stream_get_contents(STDIN), true, flags: JSON_THROW_ON_ERROR);
 $patientLockId = $input['patient_lock_id'];
+config(['appointments.upcoming_limit' => $input['upcoming_limit']]);
 
 DB::connection()->beforeExecuting(static function (string $query, array $bindings) use ($patientLockId): void {
     if (!str_contains($query, 'users') || !str_ends_with($query, 'for update')) {

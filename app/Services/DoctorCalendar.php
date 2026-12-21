@@ -11,6 +11,15 @@ use Illuminate\Validation\ValidationException;
 
 final class DoctorCalendar
 {
+    /** @return array{CarbonImmutable, CarbonImmutable} */
+    public static function utcWindowDays(CarbonImmutable $startsAt, CarbonImmutable $endsAt): array
+    {
+        $endOfWindow = $endsAt->utc()->subSecond()->startOfDay()->addDay();
+        $lastRepresentableInstant = CarbonImmutable::parse('9999-12-31 23:59:59', 'UTC');
+
+        return [$startsAt->utc()->startOfDay(), min($endOfWindow, $lastRepresentableInstant)];
+    }
+
     public function timezone(User $doctor): string
     {
         return $doctor->weeklyAvailability()->value('timezone') ?? 'UTC';

@@ -31,6 +31,7 @@ class DoctorDirectoryController extends Controller
                 static fn (Builder $receptionists): Builder => $receptionists->whereKey($viewer->getKey()),
             ),
             UserRole::Patient => $doctors,
+            default => $doctors->whereKey([]),
         };
 
         return $this->responses->success(DoctorDirectoryResource::collection($doctors->orderBy('id')->paginate(50)));

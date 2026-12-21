@@ -207,23 +207,25 @@ $slotsAfterCancel | Format-Table id, starts_at -AutoSize
 | `DELETE /api/me/availability/closures/{date}` | Doctor | `204` after removing their closure |
 | `GET /api/doctors` | Authenticated | `200` with doctor ID, name, and timezone. Patients see all doctors, doctors see their own entry, and receptionists see assigned doctors. |
 | `GET /api/doctors/{doctor}/slots?date=YYYY-MM-DD` | Patient or assigned receptionist | `200` with up to 50 available future slots per page. The date uses the doctor's timezone. |
+| `GET /api/doctors/{doctor}/patients?search=Jamie` | Treating doctor or assigned receptionist | `200` with the doctor's patient roster, filtered by name when supplied |
+| `POST /api/doctors/{doctor}/patients` | Treating doctor or assigned receptionist | `201` after adding a walk-in with a name and optional `contact_email` |
 | `GET /api/appointments` | Patient, doctor, or receptionist | `200` with the patient's own bookings, the doctor's bookings, or bookings for the receptionist's assigned doctors |
 | `GET /api/appointments/{appointment}` | Appointment owner, treating doctor, or assigned receptionist | `200` with the booking details |
 | `POST /api/appointments` | Patient or assigned receptionist | `201` with the booking reference, booking type, and attendee details when applicable |
 | `POST /api/appointments/{appointment}/reschedule` | Appointment owner or assigned receptionist | `200` with the existing booking reference and the slot from `target_slot_id` |
-| `POST /api/appointments/{appointment}/cancel` | Appointment owner or assigned receptionist | `200` with the cancellation time and saved `reason` |
-| `PATCH /api/appointments/{appointment}/attendance` | Treating doctor or assigned receptionist | `200` after recording `completed` or `no_show` on an ended appointment |
+| `POST /api/appointments/{appointment}/cancel` | Appointment owner, treating doctor, or assigned receptionist | `200` with the cancellation time and saved `reason` |
+| `PATCH /api/appointments/{appointment}/attendance` | Treating doctor or assigned receptionist | `200` after recording `completed` or `no_show`, or resetting to `scheduled` after the appointment ends |
 
-Filter appointment lists with `doctor_id`, `status`, `starts_from` (inclusive), and `starts_before` (exclusive). Use an ISO 8601 timestamp with an offset for time filters, such as `2030-01-06T09:00:00+05:30`. Use `sort=starts_at` or `sort=-starts_at` and `per_page=1` to `100` (default 50).
+Filter appointment lists with `doctor_id`, `status`, `starts_from` (inclusive), and `starts_before` (exclusive). A plain date such as `2030-01-06` starts at midnight UTC. Use an ISO 8601 timestamp with an offset, such as `2030-01-06T09:00:00+05:30`, for a specific time. Use `sort=starts_at` or `sort=-starts_at` and `per_page=1` to `100` (default 50).
 
 | Error | When it occurs |
 | --- | --- |
 | `401 Unauthorized` | Invalid credentials, or a missing, expired, revoked, or invalid token |
 | `403 Forbidden` | The account lacks the required role, appointment ownership, or receptionist grant |
 | `404 Not Found` | The requested route or resource does not exist |
-| `409 Conflict` | The slot is taken, withdrawn, or has started. It also covers appointments that can no longer be changed or conflicting legacy availability. Refresh the slot list after a slot conflict. |
+| `409 Conflict` | The slot is taken, withdrawn, or has started. It also covers the upcoming booking cap, appointments that can no longer be changed, or conflicting dated windows. Refresh the slot list after a slot conflict. |
 | `422 Unprocessable Content` | Invalid input, an unknown slot ID, or a reschedule to the current slot or a different doctor |
-| `429 Too Many Requests` | Login exceeds 10 requests per minute for the IP address or email address |
+| `429 Too Many Requests` | Login exceeds 10 requests per minute per IP address or email, or booking exceeds 20 attempts per minute per signed-in account |
 
 ## Business rules and design decisions
 
@@ -244,14 +246,14 @@ To book for a family member or friend, send `booked_for: other` with the attende
 }
 ```
 
-The patient account owns the booking and receives appointment emails. When a receptionist creates a booking, the supplied `patient_id` identifies that account. Attendee details are available to authorized appointment viewers. A patient can have only one overlapping self appointment, including across different doctors. Guest attendees are identified by the details the patient supplied, so the API does not infer a match between attendees of different bookings.
+The patient account owns the booking. The API records the account that made it as `booked_by_user_id`. Older bookings may have an unknown creator. Each patient account can hold up to 10 future scheduled appointments across all doctors, including guest bookings and appointments booked by a receptionist. The cap and booking rate limit are configured in `config/appointments.php`. Self appointments also cannot overlap. Guest names serve as attendee details because different people can share a name.
 
 ### Availability and appointment changes
 
 - A doctor sets one window per local date. The editor and slot date filter use the saved weekly timezone, with UTC as the default. Use `HH:mm` and a slot duration in minutes that fits inside the window. The editor rejects ambiguous or nonexistent times during daylight-saving transitions.
-- The API stores intervals and returns appointment timestamps in UTC. New dated overrides keep the UTC boundaries of the local day when saved. Legacy dated windows keep their UTC-day interpretation until edited. Omit the date filter to list all upcoming slots.
-- The patient who owns an appointment can cancel or reschedule it strictly before its start. There is no minimum notice. Cancel with a non-blank reason of up to 500 characters. To switch doctors, cancel the original appointment and book again.
-- After the appointment ends, the treating doctor or assigned receptionist can record attendance. The appointment record stays available in the list.
+- The API stores intervals and returns appointment timestamps in UTC. New dated overrides keep the UTC boundaries of the local day when saved. The migration fills in existing windows with their original UTC day boundaries. Omit the date filter to list all upcoming slots.
+- The patient who owns an appointment can cancel or reschedule it strictly before its start. The treating doctor can cancel their own appointments, and assigned receptionists can cancel or reschedule for the patient. There is no minimum notice. Cancel with a non-blank reason of up to 500 characters. To switch doctors, cancel the original appointment and book again.
+- After the appointment ends, the treating doctor or assigned receptionist can record or correct attendance. Set attendance back to `scheduled` to undo it. The existing slot reservation stays with the appointment as a record of the slot held.
 
 ### Weekly availability
 
@@ -305,19 +307,19 @@ Reopening uses the saved UTC boundaries and the doctor's current availability. E
 
 The demo receptionist starts without doctor assignments. Sign in as the receptionist and use `GET /api/me` to find the account ID. With the doctor's token, send `PUT /api/me/receptionists/{receptionist}` with that ID and an empty body. The signed-in doctor determines the grant's scope. Each doctor manages their own grants, so the same receptionist can work for more than one doctor.
 
-A receptionist can list, view, create, cancel, reschedule, and record attendance on bookings for assigned doctors. To create a booking, send `patient_id` for an existing patient together with `doctor_slot_id`. Cancellation and rescheduling follow the same rules as patient requests. Doctors manage their own settings and staff access.
+A receptionist can list, view, create, cancel, reschedule, and record attendance on bookings for assigned doctors. Search `GET /api/doctors/{doctor}/patients` by name to find previous patients and enrolled walk-ins for that doctor. For a new walk-in, send `name` and an optional `contact_email` to `POST /api/doctors/{doctor}/patients`. Use the returned `id` as `patient_id` with `doctor_slot_id` to book. Walk-ins can receive appointment emails at their supplied address. Without a contact address, the notification is stored in the database. Doctors manage their own settings and staff access.
 
 Revoking a grant takes effect for existing tokens. Revocation and appointment edits lock the same doctor row, and the edit checks access again after acquiring that lock.
 
 ### Preventing double booking
 
 - An appointment keeps its unique ULID booking reference. Each active reservation points to an appointment and a slot. Separate unique indexes prevent two reservations for one slot and two reservations for one appointment.
-- Write transactions lock the doctor first, then an existing appointment when applicable, then the patient when checking self-booking overlap, then affected slots in ascending ID order. The service rechecks time, publication, access, and interval overlap while holding the relevant locks. An active reservation blocks any overlapping slot for that doctor.
+- Write transactions lock the doctor first, then an existing appointment when applicable, then the patient when checking their booking cap or self-booking overlap, then affected slots in ascending ID order. The service rechecks time, publication, access, and interval overlap while holding the relevant locks. An active reservation blocks any overlapping slot for that doctor.
 - A composite foreign key moves the reservation with the appointment in one transaction. A failed reschedule preserves the original reservation. Cancelling releases the reservation and keeps the appointment record and reason.
 
 ### Editing the doctor's schedule
 
-- An edit withdraws changed slots and preserves confirmed appointments. A confirmed reservation blocks overlapping replacement slots.
+- Schedule edits and closures withdraw affected slots, preserve confirmed appointments, and queue a schedule-change notice for the patient. An appointment shows `slot_withdrawn_at` when its reserved slot was withdrawn. Staff can then contact the patient or cancel the appointment if needed. A confirmed reservation blocks overlapping replacement slots.
 - A released interval becomes bookable when it is still in the future and the current schedule permits it. Retired slot IDs stay withdrawn. The published-start index allows a fresh ID at the same start time.
 - Rolling back weekly slot generation preserves bookings and installs an insert trigger for the older dated editor. The trigger keeps a new slot unpublished if it overlaps an active reservation that started on a previous UTC date. Reapplying the migration removes the trigger.
 - The slot-publication migration can restore the earlier unique doctor/start index during rollback while historical start times remain unique.
@@ -326,11 +328,11 @@ Revoking a grant takes effect for existing tokens. Revocation and appointment ed
 
 Booking, rescheduling, and cancellation save their notification in the same transaction as the appointment change. After commit, a second transaction queues the email and clears the pending flag on the same database connection. If enqueueing fails, the appointment change stays valid and the notification stays pending for retry.
 
-The worker checks the appointment version and claims the notification in a short database transaction. The commit releases the locks before the worker sends the email, so cancellation and rescheduling can proceed while SMTP is in progress. The worker skips superseded notifications, active claims, and notifications already marked as processed.
+The worker checks the appointment version and claims the notification in a short database transaction. The commit releases the locks before the worker sends the email, so cancellation and rescheduling can proceed while SMTP is in progress. Emails show times in the doctor's timezone. The latest notice includes the booking reference and supersedes earlier unsent notices.
 
-A mail failure releases the claim so the queue can retry. If a worker stops while holding a claim, the scheduler clears it after its two-minute expiry, counts the failed batch, and requeues the notification if retries remain. Batches that exhaust their queue attempts can be requeued after five minutes, up to three batches in total. Monitor terminal failures in `failed_jobs`. A retry can send a duplicate if the mail provider accepted the message before the worker recorded it as processed.
+A mail failure releases the claim so the queue can retry. If a worker stops while holding a claim, the scheduler clears it after its two-minute expiry, counts the failed batch, and requeues the notification if retries remain. Batches that exhaust their queue attempts can be requeued after five minutes, up to three batches in total. The app logs a warning with the notification ID when the retry budget runs out. A retry can send a duplicate if the mail provider accepted the message before the worker recorded it as processed.
 
-Login tokens expire after 24 hours. The API keeps up to ten login tokens per account by default and revokes the oldest when it issues another. The scheduler prunes expired Sanctum tokens daily.
+Login tokens expire after 24 hours. The API keeps up to ten login tokens per account by default and revokes the oldest when it issues another. Token issuance uses a separate lock from appointment and schedule writes. The scheduler prunes expired Sanctum tokens daily.
 
 ## Verification
 
@@ -360,7 +362,7 @@ $env:DB_PASSWORD = 'replace-with-test-password'
 php artisan test
 ```
 
-GitHub Actions runs the SQLite checks and the MySQL 8.4 suite. MySQL verifies concurrent booking, overlapping self-bookings across doctors, booking versus rescheduling, and both schedule-edit commit orders. The suite also covers role-based access, local dates across UTC midnight, and appointment email rollback, stale delivery, and retry.
+GitHub Actions runs the SQLite checks and the MySQL 8.4 suite on PHP 8.3 and 8.5. MySQL verifies concurrent booking, the patient booking cap across doctors, booking versus rescheduling, and both schedule-edit commit orders. The suite also covers role-based access, local dates across UTC midnight, and appointment email rollback, stale delivery, and retry.
 
 ## Performance and scaling
 

@@ -17,6 +17,7 @@ final class BookingConfirmationMail extends Mailable
         public readonly string $startsAt,
         public readonly string $endsAt,
         public readonly AppointmentNotificationType $type = AppointmentNotificationType::Confirmed,
+        public readonly string $timezone = 'UTC',
     ) {
     }
 
@@ -26,6 +27,7 @@ final class BookingConfirmationMail extends Mailable
             AppointmentNotificationType::Confirmed => 'Appointment booking confirmation',
             AppointmentNotificationType::Rescheduled => 'Appointment rescheduled',
             AppointmentNotificationType::Cancelled => 'Appointment cancelled',
+            AppointmentNotificationType::SlotWithdrawn => 'Doctor schedule changed',
         });
     }
 

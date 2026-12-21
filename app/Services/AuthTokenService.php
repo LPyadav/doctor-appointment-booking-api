@@ -29,16 +29,17 @@ final class AuthTokenService
         $credentialsAreValid = $guard->validate(['email' => $email, 'password' => $password]);
         $user = $guard->getLastAttempted();
 
-        if (!$credentialsAreValid || !$user instanceof User) {
+        if (!$credentialsAreValid || !$user instanceof User || $user->walk_in_doctor_id !== null) {
             throw new InvalidCredentialsException();
         }
 
         return DB::transaction(static function () use ($user): NewAccessToken {
-            $lockedUser = User::query()->lockForUpdate()->findOrFail($user->getKey());
-            $token = $lockedUser->createToken('appointment-api', expiresAt: now()->addHours(self::TOKEN_LIFETIME_HOURS));
+            // Updating the dedicated guard serializes issuance without locking the doctor's schedule.
+            DB::table('token_issuance_locks')->upsert(['user_id' => $user->getKey()], ['user_id'], ['user_id']);
+            $token = $user->createToken('appointment-api', expiresAt: now()->addHours(self::TOKEN_LIFETIME_HOURS));
             $limit = max(1, (int) config('sanctum.appointment_token_limit', 10));
-            $retained = $lockedUser->tokens()->where('name', 'appointment-api')->latest('id')->limit($limit)->pluck('id');
-            $lockedUser->tokens()->where('name', 'appointment-api')->whereNotIn('id', $retained)->delete();
+            $retained = $user->tokens()->where('name', 'appointment-api')->latest('id')->limit($limit)->pluck('id');
+            $user->tokens()->where('name', 'appointment-api')->whereNotIn('id', $retained)->delete();
 
             return $token;
         }, attempts: 3);

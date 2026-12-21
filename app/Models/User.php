@@ -8,6 +8,8 @@ use App\Enums\UserRole;
 use Database\Factories\UserFactory;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Attributes\Hidden;
+use Illuminate\Database\Eloquent\Attributes\Scope;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -54,6 +56,23 @@ class User extends Authenticatable
     public function appointments(): HasMany
     {
         return $this->hasMany(Appointment::class, 'patient_id');
+    }
+
+    /** @param Builder<User> $query */
+    #[Scope]
+    protected function bookableForDoctor(Builder $query, User $doctor): void
+    {
+        $query->where('role', UserRole::Patient)
+            ->where(static function (Builder $patients) use ($doctor): void {
+                $patients->where('walk_in_doctor_id', $doctor->getKey())
+                    ->orWhereHas('appointments.slot', static fn (Builder $slots): Builder =>
+                        $slots->where('doctor_id', $doctor->getKey()));
+            });
+    }
+
+    public function appointmentEmail(): ?string
+    {
+        return $this->walk_in_doctor_id === null ? $this->email : $this->walk_in_contact_email;
     }
 
     /**

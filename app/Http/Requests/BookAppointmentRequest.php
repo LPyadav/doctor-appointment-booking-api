@@ -26,7 +26,6 @@ class BookAppointmentRequest extends FormRequest
             'patient_id' => [
                 Rule::excludeIf($this->user()?->role !== UserRole::Receptionist),
                 'bail', 'required', 'integer', 'min:1',
-                Rule::exists('users', 'id')->where('role', UserRole::Patient->value),
             ],
             'booked_for' => ['bail', 'sometimes', 'required', Rule::enum(BookingFor::class)],
             'attendee' => ['bail', 'missing_unless:booked_for,other', 'required_if:booked_for,other', 'array:name,relationship'],

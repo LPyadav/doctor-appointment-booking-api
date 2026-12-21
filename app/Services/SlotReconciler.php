@@ -12,6 +12,21 @@ use Illuminate\Support\Collection as Slots;
 
 final class SlotReconciler
 {
+    public function __construct(private readonly AppointmentNotifications $notifications)
+    {
+    }
+
+    /** @param list<int> $slotIds IDs of published slots locked by the caller. */
+    public function withdraw(array $slotIds, CarbonImmutable $now): void
+    {
+        if ($slotIds === []) {
+            return;
+        }
+
+        DoctorSlot::query()->whereKey($slotIds)->update(['withdrawn_at' => $now]);
+        $this->notifications->recordWithdrawals($slotIds);
+    }
+
     /**
      * @param Collection<int, DoctorSlot> $slots
      * @param list<array{starts_at: CarbonImmutable, ends_at: CarbonImmutable}> $candidates
@@ -95,9 +110,7 @@ final class SlotReconciler
             ];
         }
 
-        if ($withdrawnIds->isNotEmpty()) {
-            DoctorSlot::query()->whereKey($withdrawnIds->values()->all())->update(['withdrawn_at' => $now]);
-        }
+        $this->withdraw($withdrawnIds->values()->all(), $now);
 
         foreach (array_chunk($newSlots, 100) as $batch) {
             DoctorSlot::query()->insert($batch);

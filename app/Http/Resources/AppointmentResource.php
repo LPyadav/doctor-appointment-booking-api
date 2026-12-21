@@ -14,7 +14,8 @@ use Illuminate\Http\Resources\Json\JsonResource;
 class AppointmentResource extends JsonResource
 {
     /**
-     * @return array{id: int, booking_reference: string, doctor_id: int, doctor_slot_id: int, starts_at: string,
+     * @return array{id: int, booking_reference: string, booked_by_user_id: int|null, doctor_id: int, doctor_slot_id: int,
+     *     slot_withdrawn_at: string|null, starts_at: string,
      *     ends_at: string, status: string, booked_for: string, attendee: array{name: string|null, relationship: string|null}|null,
      *     patient?: array{id: int, name: string}, cancelled_at?: string|null, cancellation_reason?: string|null}
      */
@@ -23,8 +24,10 @@ class AppointmentResource extends JsonResource
         $data = [
             'id' => $this->id,
             'booking_reference' => $this->booking_reference,
+            'booked_by_user_id' => $this->booked_by_user_id,
             'doctor_id' => $this->slot->doctor_id,
             'doctor_slot_id' => $this->doctor_slot_id,
+            'slot_withdrawn_at' => $this->slot->withdrawn_at?->toIso8601String(),
             'starts_at' => $this->slot->starts_at->toIso8601String(),
             'ends_at' => $this->slot->ends_at->toIso8601String(),
             'status' => $this->status->value,

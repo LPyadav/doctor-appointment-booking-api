@@ -45,7 +45,12 @@ class DemoAppointmentSeeder extends Seeder
             $endsAt = $startsAt->addMinutes(self::SLOT_DURATION_MINUTES * self::SLOT_COUNT);
             $availability = $doctor->availabilities()->firstOrCreate(
                 ['starts_at' => $startsAt],
-                ['ends_at' => $endsAt, 'slot_duration_minutes' => self::SLOT_DURATION_MINUTES],
+                [
+                    'ends_at' => $endsAt,
+                    'slot_duration_minutes' => self::SLOT_DURATION_MINUTES,
+                    'manual_day_starts_at' => $dayStartsAt,
+                    'manual_day_ends_at' => $dayStartsAt->addDay(),
+                ],
             );
 
             if (!$availability->wasRecentlyCreated) {

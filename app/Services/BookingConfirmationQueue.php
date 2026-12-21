@@ -11,6 +11,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Notifications\DatabaseNotification;
 use Illuminate\Queue\DatabaseQueue;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Queue;
 use LogicException;
 use Throwable;
@@ -117,11 +118,11 @@ final class BookingConfirmationQueue
     /** @param Builder<DatabaseNotification> $eligible */
     private function scheduleRetry(Builder $eligible, CarbonInterface $retryAt): void
     {
-        DB::transaction(static function () use ($eligible, $retryAt): void {
+        $exhaustedId = DB::transaction(static function () use ($eligible, $retryAt): ?string {
             $notification = $eligible->lockForUpdate()->first();
 
             if ($notification === null) {
-                return;
+                return null;
             }
 
             $failures = $notification->email_delivery_failures + 1;
@@ -132,6 +133,12 @@ final class BookingConfirmationQueue
                 'email_dispatch_pending' => $failures < self::MAX_FAILED_BATCHES,
                 'email_retry_at' => $retryAt,
             ])->save();
+
+            return $failures === self::MAX_FAILED_BATCHES ? $notification->getKey() : null;
         }, attempts: 3);
+
+        if ($exhaustedId !== null) {
+            Log::warning('Appointment email retry budget exhausted.', ['notification_id' => $exhaustedId]);
+        }
     }
 }

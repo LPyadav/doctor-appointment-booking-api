@@ -8,11 +8,13 @@ use App\Jobs\SendBookingConfirmation;
 use App\Enums\AppointmentNotificationType;
 use App\Mail\BookingConfirmationMail;
 use App\Models\DoctorSlot;
+use App\Models\DoctorWeeklyAvailability;
 use App\Models\User;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Str;
 use RuntimeException;
@@ -243,6 +245,7 @@ class BookingConfirmationTest extends TestCase
     {
         $patient = User::factory()->create();
         $slot = DoctorSlot::factory()->create();
+        DoctorWeeklyAvailability::factory()->for($slot->doctor, 'doctor')->create(['timezone' => 'Asia/Kolkata']);
         $target = DoctorSlot::factory()->for($slot->availability, 'availability')->create([
             'starts_at' => $slot->ends_at,
             'ends_at' => $slot->ends_at->addHour(),
@@ -258,9 +261,12 @@ class BookingConfirmationTest extends TestCase
 
         $notice = $patient->notifications()->where('type', AppointmentNotificationType::Rescheduled->value)->sole();
         (new SendBookingConfirmation($notice->id))->handle();
-        Mail::assertSent(BookingConfirmationMail::class, static function (BookingConfirmationMail $mail) use ($patient, $target): bool {
+        $reference = $booking->json('data.booking_reference');
+        Mail::assertSent(BookingConfirmationMail::class, static function (BookingConfirmationMail $mail) use ($patient, $target, $reference): bool {
             $mail->assertHasSubject('Appointment rescheduled');
-            $mail->assertSeeInHtml($target->starts_at->toIso8601String());
+            $mail->assertSeeInHtml($target->starts_at->setTimezone('Asia/Kolkata')->format('M j, Y g:i A (P)'));
+            $mail->assertSeeInHtml('Asia/Kolkata');
+            $mail->assertSeeInHtml($reference);
 
             return $mail->hasTo($patient->email);
         });
@@ -291,6 +297,7 @@ class BookingConfirmationTest extends TestCase
 
     public function test_a_failed_delivery_is_requeued_after_the_delay_and_retry_is_bounded(): void
     {
+        Log::spy();
         $this->freezeSecond();
         $patient = User::factory()->create();
         $slot = DoctorSlot::factory()->create();
@@ -317,5 +324,63 @@ class BookingConfirmationTest extends TestCase
         }
 
         Mail::assertNothingSent();
+        Log::shouldHaveReceived('warning')->once()->with(
+            'Appointment email retry budget exhausted.',
+            ['notification_id' => $notification->id],
+        );
+    }
+
+    public function test_closure_preserves_the_reservation_and_sends_one_schedule_change_notice(): void
+    {
+        $slot = DoctorSlot::factory()->create();
+        $patient = User::factory()->create();
+        $doctor = $slot->doctor;
+        $this->withToken($patient->createToken('booking')->plainTextToken);
+        $booking = $this->postJson('/api/appointments', ['doctor_slot_id' => $slot->id])->assertCreated();
+
+        Auth::forgetGuards();
+        $this->withToken($doctor->createToken('closure')->plainTextToken);
+        $closure = '/api/me/availability/closures/'.$slot->starts_at->toDateString();
+        $this->putJson($closure)->assertCreated();
+        $this->putJson($closure)->assertOk();
+        $this->getJson('/api/appointments/'.$booking->json('data.id'))->assertOk()
+            ->assertJsonPath('data.status', 'scheduled')
+            ->assertJsonPath('data.slot_withdrawn_at', $slot->refresh()->withdrawn_at->toIso8601String());
+        $this->assertDatabaseHas('slot_reservations', ['appointment_id' => $booking->json('data.id'), 'doctor_slot_id' => $slot->id]);
+        $this->assertDatabaseCount('notifications', 2);
+
+        $this->artisan('queue:work', ['connection' => 'database', '--once' => true])->assertSuccessful();
+        Mail::assertNothingSent();
+        $this->artisan('queue:work', ['connection' => 'database', '--once' => true])->assertSuccessful();
+        Mail::assertSent(BookingConfirmationMail::class, static function (BookingConfirmationMail $mail) use ($patient, $booking): bool {
+            $mail->assertHasSubject('Doctor schedule changed');
+            $mail->assertSeeInHtml($booking->json('data.booking_reference'));
+
+            return $mail->hasTo($patient->email);
+        });
+        Mail::assertSentCount(1);
+    }
+
+    public function test_a_walk_in_booking_email_uses_the_supplied_contact_address(): void
+    {
+        $slot = DoctorSlot::factory()->create();
+        $doctor = $slot->doctor;
+        $receptionist = User::factory()->receptionist()->create();
+        $doctor->receptionists()->attach($receptionist);
+        try {
+            $this->withToken($receptionist->createToken('receptionist')->plainTextToken);
+            $contact = 'visitor@example.test';
+            $walkIn = $this->postJson("/api/doctors/{$doctor->id}/patients", ['name' => 'Walk-in', 'contact_email' => $contact])
+                ->assertCreated()->json('data.id');
+            $this->postJson('/api/appointments', ['doctor_slot_id' => $slot->id, 'patient_id' => $walkIn])->assertCreated();
+
+            $this->artisan('queue:work', ['connection' => 'database', '--once' => true])->assertSuccessful();
+            Mail::assertSent(BookingConfirmationMail::class, static fn (BookingConfirmationMail $mail): bool => $mail->hasTo($contact));
+            Mail::assertSentCount(1);
+        } finally {
+            DB::table('appointments')->where('booked_by_user_id', $receptionist->id)->update(['booked_by_user_id' => null]);
+            $receptionist->tokens()->delete();
+            $receptionist->delete();
+        }
     }
 }
