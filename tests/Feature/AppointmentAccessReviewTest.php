@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Models\Appointment;
 use App\Models\DoctorSlot;
 use App\Models\User;
 use Carbon\CarbonImmutable;
@@ -45,6 +46,13 @@ class AppointmentAccessReviewTest extends TestCase
         $receptionist = User::factory()->receptionist()->create();
         $patient = User::factory()->create();
         $slot->doctor->receptionists()->attach($receptionist);
+        $this->useToken($patient);
+        $prior = DoctorSlot::factory()->for($slot->availability, 'availability')->create([
+            'starts_at' => $slot->ends_at,
+            'ends_at' => $slot->ends_at->addHour(),
+        ]);
+        $priorId = $this->postJson('/api/appointments', ['doctor_slot_id' => $prior->id])->assertCreated()->json('data.id');
+        $this->postJson("/api/appointments/{$priorId}/cancel", ['reason' => 'Changed availability.'])->assertOk();
 
         $this->useToken($receptionist);
         $this->getJson('/api/doctors')->assertOk()->assertJsonCount(1, 'data')
@@ -54,14 +62,51 @@ class AppointmentAccessReviewTest extends TestCase
         $this->postJson('/api/appointments', ['doctor_slot_id' => $slot->id, 'patient_id' => $slot->doctor_id])
             ->assertUnprocessable()->assertJsonValidationErrors('patient_id');
         $booking = $this->postJson('/api/appointments', ['doctor_slot_id' => $slot->id, 'patient_id' => $patient->id])
-            ->assertCreated()->json('data.id');
+            ->assertCreated()->assertJsonPath('data.booked_by_user_id', $receptionist->id)->json('data.id');
 
-        $this->assertDatabaseHas('appointments', ['id' => $booking, 'patient_id' => $patient->id]);
-        self::assertSame(1, $patient->notifications()->count());
+        $this->assertDatabaseHas('appointments', ['id' => $booking, 'patient_id' => $patient->id, 'booked_by_user_id' => $receptionist->id]);
+        self::assertSame(3, $patient->notifications()->count());
         self::assertSame(0, $receptionist->notifications()->count());
         $this->useToken($patient);
         $this->getJson("/api/appointments/{$booking}")->assertOk();
         $this->getJson('/api/doctors')->assertOk()->assertJsonCount(2, 'data');
+    }
+
+    public function test_staff_can_search_and_enroll_walk_ins_without_disclosing_other_patient_ids(): void
+    {
+        $slot = DoctorSlot::factory()->create();
+        $doctor = $slot->doctor;
+        $otherDoctor = User::factory()->doctor()->create();
+        $receptionist = User::factory()->receptionist()->create();
+        $unrelated = User::factory()->create(['name' => 'Sky Unrelated']);
+        $doctor->receptionists()->attach($receptionist);
+        $this->useToken($receptionist);
+        $roster = "/api/doctors/{$doctor->id}/patients";
+
+        $this->getJson("/api/doctors/{$otherDoctor->id}/patients")->assertForbidden();
+        $this->postJson("/api/doctors/{$otherDoctor->id}/patients", ['name' => 'Sky Walk-in'])->assertForbidden();
+        $this->postJson($roster, ['name' => 'Sky Walk-in', 'contact_email' => 'invalid'])
+            ->assertUnprocessable()->assertJsonValidationErrors('contact_email');
+
+        $id = $this->postJson($roster, ['name' => 'Sky Walk-in'])
+            ->assertCreated()->assertJsonPath('data.walk_in', true)
+            ->assertJsonMissingPath('data.email')->json('data.id');
+        $this->getJson($roster.'?search=Sky')->assertOk()->assertJsonCount(1, 'data')->assertJsonPath('data.0.id', $id);
+
+        $responses = [];
+        foreach ([$unrelated->id, $unrelated->id + 1000] as $patientId) {
+            $responses[] = $this->postJson('/api/appointments', ['doctor_slot_id' => $slot->id, 'patient_id' => $patientId])
+                ->assertUnprocessable()->assertJsonValidationErrors('patient_id')->json('errors.patient_id');
+        }
+        self::assertSame($responses[0], $responses[1]);
+
+        $this->postJson('/api/appointments', ['doctor_slot_id' => $slot->id, 'patient_id' => $id])
+            ->assertCreated()->assertJsonPath('data.booked_by_user_id', $receptionist->id);
+        $this->assertDatabaseHas('notifications', ['notifiable_id' => $id, 'email_dispatch_pending' => false]);
+
+        $doctor->receptionists()->detach($receptionist);
+        $this->getJson($roster)->assertForbidden();
+        $this->postJson($roster, ['name' => 'Access revoked'])->assertForbidden();
     }
 
     public function test_attendance_requires_assigned_staff_and_the_appointment_to_have_ended(): void
@@ -84,8 +129,42 @@ class AppointmentAccessReviewTest extends TestCase
 
         $this->useToken($receptionist);
         $this->patchJson($url, ['status' => 'no_show'])->assertOk()->assertJsonPath('data.status', 'no_show');
-        $this->assertDatabaseMissing('slot_reservations', ['appointment_id' => $appointment]);
-        $this->patchJson($url, ['status' => 'completed'])->assertConflict();
+        $this->assertDatabaseHas('slot_reservations', ['appointment_id' => $appointment, 'doctor_slot_id' => $slot->id]);
+        $this->patchJson($url, ['status' => 'completed'])->assertOk()->assertJsonPath('data.status', 'completed');
+        $this->patchJson($url, ['status' => 'scheduled'])->assertOk()->assertJsonPath('data.status', 'scheduled');
+        $this->assertDatabaseHas('slot_reservations', ['appointment_id' => $appointment, 'doctor_slot_id' => $slot->id]);
+    }
+
+    public function test_appointment_filters_accept_utc_dates_and_offset_timestamps(): void
+    {
+        $patient = User::factory()->create();
+        $firstStart = CarbonImmutable::parse('2030-01-06 00:00:00', 'UTC');
+        $secondStart = $firstStart->addDay();
+        $first = DoctorSlot::factory()->create(['starts_at' => $firstStart, 'ends_at' => $firstStart->addHour()]);
+        $second = DoctorSlot::factory()->create(['starts_at' => $secondStart, 'ends_at' => $secondStart->addHour()]);
+        $appointment = Appointment::factory()->for($patient, 'patient')->for($first, 'slot')->create();
+        Appointment::factory()->for($patient, 'patient')->for($second, 'slot')->create();
+        $this->useToken($patient);
+
+        $this->getJson('/api/appointments?starts_from=2030-01-06&starts_before=2030-01-07')
+            ->assertOk()->assertJsonCount(1, 'data')->assertJsonPath('data.0.id', $appointment->id);
+        $offsetBounds = http_build_query(['starts_from' => '2030-01-06T05:30:00+05:30', 'starts_before' => '2030-01-07']);
+        $this->getJson('/api/appointments?'.$offsetBounds)->assertOk()->assertJsonCount(1, 'data');
+        $this->getJson('/api/appointments?starts_from=2030-01-06&starts_before=2030-01-06')
+            ->assertUnprocessable()->assertJsonValidationErrors('starts_before');
+    }
+
+    public function test_undoing_legacy_attendance_restores_its_missing_reservation(): void
+    {
+        $end = CarbonImmutable::now('UTC')->subHour();
+        $slot = DoctorSlot::factory()->create(['starts_at' => $end->subHour(), 'ends_at' => $end]);
+        $booking = Appointment::factory()->for($slot, 'slot')->create(['status' => 'completed']);
+        $this->useToken($slot->doctor);
+
+        $this->patchJson("/api/appointments/{$booking->id}/attendance", ['status' => 'scheduled'])
+            ->assertOk()->assertJsonPath('data.status', 'scheduled')
+            ->assertJsonPath('data.booking_reference', $booking->booking_reference);
+        $this->assertDatabaseHas('slot_reservations', ['appointment_id' => $booking->id, 'doctor_slot_id' => $slot->id]);
     }
 
     public function test_overlapping_slots_cannot_book_an_occupied_doctor_or_the_same_patient_twice(): void

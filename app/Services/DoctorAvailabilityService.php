@@ -132,21 +132,19 @@ final class DoctorAvailabilityService
         $rangeStart = $availability?->starts_at->min($startsAt) ?? $startsAt;
         $rangeEnd = $availability?->ends_at->max($endsAt) ?? $endsAt;
         $availability ??= $doctor->availabilities()->make(['weekly_date' => $localDate]);
-        $availability->fill([
-            'starts_at' => $range === null ? $startsAt : $rangeStart,
-            'ends_at' => $range === null ? $endsAt : $rangeEnd,
-            'slot_duration_minutes' => $schedule->slot_duration_minutes,
-        ])->save();
+        $availability->slot_duration_minutes = $schedule->slot_duration_minutes;
 
-        $slots = $this->lockSlotsOverlapping(
-            $doctor,
-            $range === null ? $rangeStart : $startsAt,
-            $range === null ? $rangeEnd : $endsAt,
-        );
+        if ($range !== null) {
+            $availability->fill(['starts_at' => $rangeStart, 'ends_at' => $rangeEnd])->save();
+            $slots = $this->lockSlotsOverlapping($doctor, $startsAt, $endsAt);
 
-        return $range === null
-            ? $this->reconciler->replace($availability, $slots, $now, $candidates)
-            : $this->reconciler->publishMissing($availability, $slots, $now, $candidates);
+            return $this->reconciler->publishMissing($availability, $slots, $now, $candidates);
+        }
+
+        $availability->fill(['starts_at' => $startsAt, 'ends_at' => $endsAt])->save();
+        $slots = $this->lockSlotsOverlapping($doctor, $rangeStart, $rangeEnd);
+
+        return $this->reconciler->replace($availability, $slots, $now, $candidates);
     }
 
     /**
@@ -180,21 +178,12 @@ final class DoctorAvailabilityService
 
         $first = min(array_column($candidates, 'starts_at'));
         $last = max(array_column($candidates, 'ends_at'));
-        [$utcStart, $utcEnd] = $this->utcDaysFor($first, $last);
-        $overrides = $doctor->availabilities()->whereNull('weekly_date')
-            ->where(static function (Builder $windows) use ($first, $last, $utcStart, $utcEnd): void {
-                $windows->where(static fn (Builder $local): Builder =>
-                    $local->where('manual_day_starts_at', '<', $last)->where('manual_day_ends_at', '>', $first))
-                    ->orWhere(static fn (Builder $legacy): Builder =>
-                        $legacy->whereNull('manual_day_starts_at')->where('starts_at', '<', $utcEnd)->where('ends_at', '>', $utcStart));
-            })->get()
-            ->map(fn (DoctorAvailability $window): array => $window->manual_day_starts_at !== null
-                ? [$window->manual_day_starts_at, $window->manual_day_ends_at]
-                : $this->utcDaysFor($window->starts_at, $window->ends_at));
+        $overrides = $this->datedWindowsOverlapping($doctor, $first, $last);
 
         return array_values(array_filter($candidates, static fn (array $candidate): bool =>
-            !$overrides->contains(static fn (array $range): bool =>
-                $candidate['starts_at']->lt($range[1]) && $candidate['ends_at']->gt($range[0]))));
+            !$overrides->contains(static fn (DoctorAvailability $window): bool =>
+                $candidate['starts_at']->lt($window->manual_day_ends_at)
+                && $candidate['ends_at']->gt($window->manual_day_starts_at))));
     }
 
     /**
@@ -247,9 +236,9 @@ final class DoctorAvailabilityService
     /** @return Collection<int, DoctorSlot> */
     public function lockSlotsForRelease(User $doctor, DoctorSlot $slot, int ...$additionalSlotIds): Collection
     {
-        [$from, $to] = $this->utcDaysFor($slot->starts_at, $slot->ends_at);
+        [$from, $to] = DoctorCalendar::utcWindowDays($slot->starts_at, $slot->ends_at);
 
-        foreach ($this->localOverridesOverlapping($doctor, $slot) as $availability) {
+        foreach ($this->datedWindowsOverlapping($doctor, $slot->starts_at, $slot->ends_at) as $availability) {
             $from = min($from, $availability->manual_day_starts_at);
             $to = max($to, $availability->manual_day_ends_at);
         }
@@ -289,26 +278,18 @@ final class DoctorAvailabilityService
             ->get();
     }
 
-    /** @return array{CarbonImmutable, CarbonImmutable} */
-    private function utcDaysFor(CarbonImmutable $start, CarbonImmutable $end): array
-    {
-        return [$start->startOfDay(), $end->subSecond()->startOfDay()->addDay()];
-    }
-
     public function reconcileAfterRelease(
         User $doctor,
         DoctorSlot $released,
         CarbonImmutable $now,
     ): void {
-        $wasWeekly = $released->availability->weekly_date !== null;
+        $availability = $released->availability()->firstOrFail();
+        $wasWeekly = $availability->getRawOriginal('weekly_date') !== null;
         if ($released->withdrawn_at === null && $wasWeekly) {
             return;
         }
 
-        $overrides = $this->localOverridesOverlapping($doctor, $released);
-        if ($overrides->isEmpty()) {
-            $overrides = $this->legacyOverridesForRelease($doctor, $released);
-        }
+        $overrides = $this->datedWindowsOverlapping($doctor, $released->starts_at, $released->ends_at);
 
         if ($released->withdrawn_at === null) {
             if ($overrides->isEmpty()) {
@@ -330,34 +311,13 @@ final class DoctorAvailabilityService
     }
 
     /** @return Collection<int, DoctorAvailability> */
-    private function localOverridesOverlapping(User $doctor, DoctorSlot $slot): Collection
+    private function datedWindowsOverlapping(User $doctor, CarbonImmutable $from, CarbonImmutable $to): Collection
     {
         return $doctor->availabilities()
-            ->where('manual_day_starts_at', '<', $slot->ends_at)
-            ->where('manual_day_ends_at', '>', $slot->starts_at)
+            ->where('manual_day_starts_at', '<', $to)
+            ->where('manual_day_ends_at', '>', $from)
             ->orderBy('id')
             ->get();
-    }
-
-    /** @return Collection<int, DoctorAvailability> */
-    private function legacyOverridesForRelease(User $doctor, DoctorSlot $released): Collection
-    {
-        [$firstDay, $afterLastDay] = $this->utcDaysFor($released->starts_at, $released->ends_at);
-        $overrides = new Collection();
-
-        for ($day = $firstDay; $day->lt($afterLastDay); $day = $day->addDay()) {
-            try {
-                $availability = $this->findDatedWindow($doctor, $day, $day->addDay(), legacyOnly: true);
-            } catch (DatedAvailabilityConflictException) {
-                continue;
-            }
-
-            if ($availability !== null) {
-                $overrides->push($availability);
-            }
-        }
-
-        return $overrides;
     }
 
     /** Reconcile against the current schedule while the caller holds the doctor's lock. */
@@ -437,7 +397,6 @@ final class DoctorAvailabilityService
         User $doctor,
         CarbonImmutable $dayStart,
         CarbonImmutable $dayEnd,
-        bool $legacyOnly = false,
     ): ?DoctorAvailability {
 
 
@@ -446,8 +405,7 @@ final class DoctorAvailabilityService
             ->where('ends_at', '>', $dayStart)
             ->orderBy('starts_at')
             ->get()
-            ->filter(static fn (DoctorAvailability $window): bool => $window->getRawOriginal('weekly_date') === null
-                && (!$legacyOnly || $window->manual_day_starts_at === null));
+            ->filter(static fn (DoctorAvailability $window): bool => $window->getRawOriginal('weekly_date') === null);
 
         $availability = $windows->first();
 

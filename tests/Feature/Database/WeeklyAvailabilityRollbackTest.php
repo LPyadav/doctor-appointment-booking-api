@@ -121,8 +121,19 @@ class WeeklyAvailabilityRollbackTest extends TestCase
         $sundayPublished = DoctorSlot::query()->where('doctor_id', $doctor->id)
             ->where('published_starts_at', '>=', '2030-01-06 00:00:00')->sole();
         self::assertSame('2030-01-06 03:00:00', $sundayPublished->starts_at->toDateTimeString());
-        $this->assertDatabaseHas('appointments', $crossingBooking->getAttributes());
-        $this->assertDatabaseHas('appointments', $laterBooking->getAttributes());
+        foreach ([$crossingBooking, $laterBooking] as $booking) {
+            $this->assertDatabaseHas('appointments', [
+                'id' => $booking->id,
+                'doctor_slot_id' => $booking->doctor_slot_id,
+                'booking_reference' => $booking->booking_reference,
+                'status' => 'scheduled',
+                'notification_version' => 1,
+            ]);
+            $this->assertDatabaseHas('notifications', [
+                'type' => 'appointment-slot-withdrawn',
+                'notifiable_id' => $booking->patient_id,
+            ]);
+        }
         $this->assertDatabaseHas('slot_reservations', $crossingReservation->getAttributes());
         $this->assertDatabaseHas('slot_reservations', $laterReservation->getAttributes());
     }
@@ -184,6 +195,84 @@ class WeeklyAvailabilityRollbackTest extends TestCase
         ]);
         $this->assertDatabaseHas('appointments', $appointment->getAttributes());
         $this->assertDatabaseHas('slot_reservations', $reservation->getAttributes());
+    }
+
+    public function test_an_existing_booking_can_be_cancelled_after_weekly_availability_is_rolled_back(): void
+    {
+        $weekly = $this->weeklyWindowAcrossMidnight();
+        $source = DoctorSlot::factory()->for($weekly, 'availability')->create();
+        $otherSlot = DoctorSlot::factory()->for($weekly, 'availability')->create(['starts_at' => $source->ends_at]);
+        $appointment = Appointment::factory()->for($source, 'slot')->create();
+        $otherAppointment = Appointment::factory()->for($otherSlot, 'slot')->create();
+        $reservation = SlotReservation::factory()->for($appointment)->create();
+        $otherReservation = SlotReservation::factory()->for($otherAppointment)->create();
+
+        $this->rollbackWeeklyAvailability();
+
+        self::assertFalse(Schema::hasColumn('doctor_availabilities', 'weekly_date'));
+        $this->assertDatabaseHas('slot_reservations', $reservation->getAttributes());
+        $this->withToken($appointment->patient->createToken('patient')->plainTextToken)
+            ->postJson('/api/appointments/'.$appointment->id.'/cancel', ['reason' => 'Schedule changed.'])
+            ->assertOk()
+            ->assertJsonPath('data.booking_reference', $appointment->booking_reference)
+            ->assertJsonPath('data.status', 'cancelled')
+            ->assertJsonPath('data.cancellation_reason', 'Schedule changed.');
+
+        $this->assertDatabaseMissing('slot_reservations', ['appointment_id' => $appointment->id]);
+        $this->assertDatabaseCount('slot_reservations', 1);
+        $this->assertDatabaseHas('slot_reservations', $otherReservation->getAttributes());
+        self::assertNotNull($source->refresh()->withdrawn_at);
+    }
+
+    public function test_an_existing_booking_can_be_rescheduled_after_weekly_availability_is_rolled_back(): void
+    {
+        $weekly = $this->weeklyWindowAcrossMidnight();
+        $source = DoctorSlot::factory()->for($weekly, 'availability')->create();
+        $occupied = DoctorSlot::factory()->for($weekly, 'availability')->create(['starts_at' => $source->ends_at]);
+        $target = DoctorSlot::factory()->for($weekly, 'availability')->create(['starts_at' => $occupied->ends_at]);
+        $appointment = Appointment::factory()->for($source, 'slot')->create();
+        $otherAppointment = Appointment::factory()->for($occupied, 'slot')->create();
+        $reservation = SlotReservation::factory()->for($appointment)->create();
+        $otherReservation = SlotReservation::factory()->for($otherAppointment)->create();
+
+        $this->rollbackWeeklyAvailability();
+
+        self::assertFalse(Schema::hasColumn('doctor_availabilities', 'weekly_date'));
+        $url = '/api/appointments/'.$appointment->id.'/reschedule';
+        $this->withToken($appointment->patient->createToken('patient')->plainTextToken)
+            ->postJson($url, ['target_slot_id' => $occupied->id])
+            ->assertConflict();
+        $this->assertDatabaseHas('appointments', $appointment->getAttributes());
+        $this->assertDatabaseHas('slot_reservations', $reservation->getAttributes());
+        $this->assertDatabaseHas('slot_reservations', $otherReservation->getAttributes());
+
+        $this->postJson($url, ['target_slot_id' => $target->id])
+            ->assertOk()
+            ->assertJsonPath('data.booking_reference', $appointment->booking_reference)
+            ->assertJsonPath('data.doctor_slot_id', $target->id)
+            ->assertJsonPath('data.status', 'scheduled');
+
+        $this->assertDatabaseCount('slot_reservations', 2);
+        $this->assertDatabaseHas('slot_reservations', [
+            ...$reservation->getAttributes(),
+            'doctor_slot_id' => $target->id,
+        ]);
+        $this->assertDatabaseHas('slot_reservations', $otherReservation->getAttributes());
+        $this->assertDatabaseMissing('slot_reservations', ['doctor_slot_id' => $source->id]);
+        self::assertNotNull($source->refresh()->withdrawn_at);
+    }
+
+    private function weeklyWindowAcrossMidnight(): DoctorAvailability
+    {
+        $startsAt = CarbonImmutable::parse('2030-01-05 23:30:00', 'UTC');
+        $this->travelTo($startsAt->subDay());
+
+        return DoctorAvailability::factory()->for(User::factory()->doctor(), 'doctor')->create([
+            'starts_at' => $startsAt,
+            'ends_at' => $startsAt->addHours(3),
+            'slot_duration_minutes' => 60,
+            'weekly_date' => '2030-01-06',
+        ]);
     }
 
     private function rollbackWeeklyAvailability(): void

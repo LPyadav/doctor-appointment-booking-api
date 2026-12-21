@@ -18,6 +18,7 @@ final class DoctorAvailabilityClosureService
     public function __construct(
         private readonly DoctorAvailabilityService $availability,
         private readonly DoctorCalendar $calendar,
+        private readonly SlotReconciler $reconciler,
     ) {
     }
 
@@ -84,8 +85,6 @@ final class DoctorAvailabilityClosureService
             ->lockForUpdate()
             ->pluck('id');
 
-        if ($slotIds->isNotEmpty()) {
-            DoctorSlot::query()->whereKey($slotIds->all())->update(['withdrawn_at' => $now]);
-        }
+        $this->reconciler->withdraw($slotIds->all(), $now);
     }
 }

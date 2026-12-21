@@ -39,6 +39,7 @@ class AppointmentBookingTest extends TestCase
                 'patient_id' => $otherPatient->getKey(),
             ])
             ->assertCreated()
+            ->assertJsonPath('data.booked_by_user_id', $patient->id)
             ->assertJsonPath('data.doctor_id', $slot->doctor_id)
             ->assertJsonPath('data.doctor_slot_id', $slot->getKey())
             ->assertJsonPath('data.starts_at', '2030-01-06T10:00:00+00:00')
@@ -97,6 +98,41 @@ class AppointmentBookingTest extends TestCase
         $this->assertDatabaseCount('appointments', 0);
         $this->assertDatabaseCount('slot_reservations', 0);
         $this->assertDatabaseCount('notifications', 0);
+    }
+
+    public function test_upcoming_booking_limit_includes_guest_bookings_and_frees_capacity_on_cancellation(): void
+    {
+        config(['appointments.upcoming_limit' => 2]);
+        $patient = User::factory()->create();
+        $first = $this->slotStartingAt(CarbonImmutable::now('UTC')->addHour());
+        $second = $this->slotStartingAt($first->ends_at);
+        $third = $this->slotStartingAt($second->ends_at);
+        $guest = ['booked_for' => 'other', 'attendee' => ['name' => 'Alex', 'relationship' => 'friend']];
+        $this->withToken($patient->createToken('booking')->plainTextToken);
+
+        $self = $this->postJson(self::URL, ['doctor_slot_id' => $first->id])->assertCreated()->json('data.id');
+        $this->postJson(self::URL, ['doctor_slot_id' => $second->id] + $guest)->assertCreated();
+        $this->postJson(self::URL, ['doctor_slot_id' => $third->id] + $guest)->assertConflict()
+            ->assertJsonPath('message', 'This account has reached its upcoming booking limit of 2.');
+        $this->assertDatabaseMissing('slot_reservations', ['doctor_slot_id' => $third->id]);
+
+        $this->postJson(self::URL."/{$self}/cancel", ['reason' => 'Plans changed.'])->assertOk();
+        $this->postJson(self::URL, ['doctor_slot_id' => $third->id] + $guest)->assertCreated();
+    }
+
+    public function test_booking_rate_limit_applies_per_authenticated_account(): void
+    {
+        config(['appointments.booking_requests_per_minute' => 1]);
+        $patient = User::factory()->create();
+        $anotherPatient = User::factory()->create();
+        $this->withToken($patient->createToken('booking')->plainTextToken);
+        $this->postJson(self::URL)->assertUnprocessable();
+        $this->postJson(self::URL)->assertTooManyRequests();
+
+        Auth::forgetGuards();
+        $slot = $this->slotStartingAt(CarbonImmutable::now('UTC')->addHour());
+        $this->withToken($anotherPatient->createToken('booking')->plainTextToken)
+            ->postJson(self::URL, ['doctor_slot_id' => $slot->id])->assertCreated();
     }
 
     public function test_a_second_booking_for_an_occupied_slot_leaves_the_original_reservation_intact(): void

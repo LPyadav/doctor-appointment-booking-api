@@ -205,6 +205,61 @@ class ConcurrentAppointmentBookingTest extends TestCase
         $this->assertDatabaseCount('jobs', 0);
     }
 
+    public function test_concurrent_guest_bookings_cannot_exceed_the_patient_limit_across_doctors(): void
+    {
+        config(['appointments.upcoming_limit' => 1]);
+        $first = DoctorSlot::factory()->create();
+        $second = DoctorSlot::factory()->create([
+            'starts_at' => $first->ends_at,
+            'ends_at' => $first->ends_at->addHour(),
+        ]);
+        $patient = User::factory()->create();
+        $token = $patient->createToken('booking')->plainTextToken;
+        $guest = ['booked_for' => 'other', 'attendee' => ['name' => 'Avery', 'relationship' => 'friend']];
+        $worker = $this->requestWorker(
+            $patient,
+            'POST',
+            '/api/appointments',
+            ['doctor_slot_id' => $second->id] + $guest,
+            $patient->id,
+        );
+
+        try {
+            [, $loser] = $this->commitWhileWorkerWaits(
+                fn (): TestResponse => $this->withToken($token)
+                    ->postJson('/api/appointments', ['doctor_slot_id' => $first->id] + $guest)->assertCreated(),
+                $worker,
+                'patient',
+            );
+
+            self::assertSame(409, $loser['status']);
+            self::assertSame('This account has reached its upcoming booking limit of 1.', $loser['body']['message']);
+            $this->assertDatabaseCount('slot_reservations', 1);
+        } finally {
+            SlotReservation::query()->whereIn('appointment_id', $patient->appointments()->pluck('id'))->delete();
+            $patient->appointments()->delete();
+        }
+    }
+
+    public function test_doctor_login_can_complete_while_the_schedule_lock_is_held(): void
+    {
+        $doctor = User::factory()->doctor()->create();
+        $login = $this->requestWorker($doctor, 'POST', '/api/login', ['email' => $doctor->email, 'password' => 'password']);
+
+        try {
+            DB::transaction(function () use ($doctor, $login): void {
+                User::query()->lockForUpdate()->findOrFail($doctor->id);
+                $login->start();
+                $response = $this->workerResponse($login);
+
+                self::assertSame(200, $response['status']);
+                self::assertNotEmpty($response['body']['data']['token']);
+            });
+        } finally {
+            $login->stop(1);
+        }
+    }
+
     public function test_a_booking_committing_first_keeps_its_reservation_when_availability_changes(): void
     {
         $slot = DoctorSlot::factory()->create();
@@ -244,8 +299,9 @@ class ConcurrentAppointmentBookingTest extends TestCase
         ]);
         $this->assertDatabaseCount('appointments', 1);
         $this->assertDatabaseCount('slot_reservations', 1);
-        $this->assertDatabaseCount('notifications', 1);
-        $this->assertDatabaseCount('jobs', 1);
+        $this->assertDatabaseHas('notifications', ['type' => 'appointment-slot-withdrawn', 'notifiable_id' => $patient->id]);
+        $this->assertDatabaseCount('notifications', 2);
+        $this->assertDatabaseCount('jobs', 2);
     }
 
     public function test_a_date_closure_committing_first_rejects_a_waiting_booking(): void
@@ -296,8 +352,9 @@ class ConcurrentAppointmentBookingTest extends TestCase
             'status' => 'scheduled',
         ]);
         $this->assertDatabaseHas('slot_reservations', ['appointment_id' => $appointmentId, 'doctor_slot_id' => $slot->id]);
-        $this->assertDatabaseCount('notifications', 1);
-        $this->assertDatabaseCount('jobs', 1);
+        $this->assertDatabaseHas('notifications', ['type' => 'appointment-slot-withdrawn', 'notifiable_id' => $patient->id]);
+        $this->assertDatabaseCount('notifications', 2);
+        $this->assertDatabaseCount('jobs', 2);
     }
 
     public function test_reopening_a_date_rejects_a_waiting_booking_with_a_withdrawn_slot_id(): void
@@ -450,6 +507,7 @@ class ConcurrentAppointmentBookingTest extends TestCase
             'payload' => $payload,
             'token' => $user->createToken('concurrent-appointment')->plainTextToken,
             'patient_lock_id' => $patientLockId,
+            'upcoming_limit' => (int) config('appointments.upcoming_limit'),
         ], JSON_THROW_ON_ERROR);
 
         return new Process(

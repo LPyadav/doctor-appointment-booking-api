@@ -17,6 +17,7 @@ use App\Models\User;
 use App\Services\AppointmentService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Response;
+use Illuminate\Support\Facades\Gate;
 
 class AppointmentController extends Controller
 {
@@ -38,7 +39,9 @@ class AppointmentController extends Controller
 
     public function show(Appointment $appointment): JsonResponse
     {
-        return $this->responses->success(new AppointmentResource($appointment->load(['slot', 'patient:id,name'])));
+        Gate::authorize('view', $appointment);
+
+        return $this->responses->success(new AppointmentResource($appointment->loadMissing(['slot', 'patient:id,name'])));
     }
 
     public function store(BookAppointmentRequest $request): JsonResponse
@@ -46,12 +49,11 @@ class AppointmentController extends Controller
         /** @var User $actor */
         $actor = $request->user();
         $patientId = $request->validated('patient_id');
-        $patient = $patientId === null ? $actor : User::query()->findOrFail($patientId);
         $appointment = $this->appointments->book(
-            $patient,
+            $actor,
             (int) $request->validated('doctor_slot_id'),
             $request->attendee(),
-            $actor,
+            $patientId === null ? null : (int) $patientId,
         );
 
         return $this->responses->success(new AppointmentResource($appointment), status: Response::HTTP_CREATED);

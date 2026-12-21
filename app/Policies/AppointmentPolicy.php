@@ -7,17 +7,23 @@ namespace App\Policies;
 use App\Enums\UserRole;
 use App\Models\Appointment;
 use App\Models\User;
+use Illuminate\Support\Facades\DB;
 
 class AppointmentPolicy
 {
     public function viewAny(User $user): bool
     {
-        return true;
+        return in_array($user->role, [UserRole::Patient, UserRole::Doctor, UserRole::Receptionist], true);
     }
 
     public function view(User $user, Appointment $appointment): bool
     {
-        return Appointment::query()->whereKey($appointment->getKey())->visibleTo($user)->exists();
+        return match ($user->role) {
+            UserRole::Patient => $appointment->patient_id === $user->getKey(),
+            UserRole::Doctor => $appointment->slot->doctor_id === $user->getKey(),
+            UserRole::Receptionist => $this->isAssignedReceptionist($user, $appointment),
+            default => false,
+        };
     }
 
     public function create(User $user): bool
@@ -33,12 +39,13 @@ class AppointmentPolicy
 
     public function recordAttendance(User $user, Appointment $appointment): bool
     {
-        return $user->role !== UserRole::Patient && $this->view($user, $appointment);
+        return in_array($user->role, [UserRole::Doctor, UserRole::Receptionist], true) && $this->view($user, $appointment);
     }
 
     public function cancel(User $user, Appointment $appointment): bool
     {
-        return $this->canEdit($user, $appointment);
+        return ($user->role === UserRole::Doctor && $appointment->slot->doctor_id === $user->getKey())
+            || $this->canEdit($user, $appointment);
     }
 
     public function reschedule(User $user, Appointment $appointment): bool
@@ -54,9 +61,8 @@ class AppointmentPolicy
 
     private function isAssignedReceptionist(User $user, Appointment $appointment): bool
     {
-        return $user->role === UserRole::Receptionist && Appointment::query()
-            ->whereKey($appointment->getKey())
-            ->assignedToReceptionist($user)
-            ->exists();
+        return $user->role === UserRole::Receptionist && DB::table('doctor_receptionists')
+            ->where('doctor_id', $appointment->slot->doctor_id)
+            ->where('receptionist_id', $user->getKey())->exists();
     }
 }

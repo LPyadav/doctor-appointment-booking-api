@@ -14,8 +14,10 @@ use Illuminate\Support\Facades\DB;
 
 final class DoctorWeeklyAvailabilityService
 {
-    public function __construct(private readonly WeeklySlotProjector $weeklySlots)
-    {
+    public function __construct(
+        private readonly WeeklySlotProjector $weeklySlots,
+        private readonly SlotReconciler $reconciler,
+    ) {
     }
 
     public function getForDoctor(User $doctor): DoctorWeeklyAvailability
@@ -88,8 +90,6 @@ final class DoctorWeeklyAvailabilityService
             }
         }
 
-        if ($staleIds !== []) {
-            DoctorSlot::query()->whereKey($staleIds)->update(['withdrawn_at' => $now]);
-        }
+        $this->reconciler->withdraw($staleIds, $now);
     }
 }

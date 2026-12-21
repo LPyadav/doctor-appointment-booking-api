@@ -14,6 +14,10 @@ class AppServiceProvider extends ServiceProvider
 {
     public function boot(): void
     {
+        RateLimiter::for('appointment-booking', static fn (Request $request): Limit =>
+            Limit::perMinute(max(1, (int) config('appointments.booking_requests_per_minute')))
+                ->by((string) ($request->user()?->getAuthIdentifier() ?? $request->ip())));
+
         RateLimiter::for('login', static function (Request $request): array {
             $limits = [Limit::perMinute(10)->by('ip:'.($request->ip() ?? 'unknown'))];
             $email = $request->input('email');

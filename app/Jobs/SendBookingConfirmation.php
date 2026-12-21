@@ -50,7 +50,7 @@ final class SendBookingConfirmation implements ShouldQueue
         }
 
         try {
-            Mail::to($delivery['patient'])->send($delivery['mail']);
+            Mail::to($delivery['recipient'], $delivery['patientName'])->send($delivery['mail']);
         } catch (Throwable $exception) {
             $this->releaseClaim($claimToken);
             throw $exception;
@@ -59,7 +59,7 @@ final class SendBookingConfirmation implements ShouldQueue
         $this->releaseClaim($claimToken, processed: true);
     }
 
-    /** @return array{patient: User, mail: BookingConfirmationMail}|null */
+    /** @return array{recipient: string, patientName: string, mail: BookingConfirmationMail}|null */
     private function claimDelivery(string $claimToken): ?array
     {
         return DB::transaction(function () use ($claimToken): ?array {
@@ -73,13 +73,15 @@ final class SendBookingConfirmation implements ShouldQueue
             }
 
             $data = $notification->data;
-            $appointment = Appointment::query()->with('slot.doctor')->lockForUpdate()->find($data['appointment_id'] ?? null);
+            $appointment = Appointment::query()->with('slot.doctor.weeklyAvailability:id,doctor_id,timezone')
+                ->lockForUpdate()->find($data['appointment_id'] ?? null);
             $patient = $notification->notifiable;
+            $recipient = $patient instanceof User ? $patient->appointmentEmail() : null;
             $expectedStatus = $type === AppointmentNotificationType::Cancelled
                 ? AppointmentStatus::Cancelled
                 : AppointmentStatus::Scheduled;
 
-            if (!$patient instanceof User || !$appointment instanceof Appointment
+            if (!$patient instanceof User || $recipient === null || !$appointment instanceof Appointment
                 || $appointment->patient_id !== $patient->getKey()
                 || $appointment->notification_version !== ($data['appointment_version'] ?? 0)
                 || $appointment->status !== $expectedStatus) {
@@ -93,14 +95,19 @@ final class SendBookingConfirmation implements ShouldQueue
                 'email_claim_expires_at' => now()->addMinutes(self::CLAIM_MINUTES),
             ])->save();
 
+            $slot = $appointment->slot;
+            $timezone = $slot->doctor->weeklyAvailability?->timezone ?? 'UTC';
+
             return [
-                'patient' => $patient,
+                'recipient' => $recipient,
+                'patientName' => $patient->name,
                 'mail' => new BookingConfirmationMail(
                     $appointment->booking_reference,
-                    $appointment->slot->doctor->name,
-                    $appointment->slot->starts_at->toIso8601String(),
-                    $appointment->slot->ends_at->toIso8601String(),
+                    $slot->doctor->name,
+                    $slot->starts_at->setTimezone($timezone)->format('M j, Y g:i A (P)'),
+                    $slot->ends_at->setTimezone($timezone)->format('M j, Y g:i A (P)'),
                     $type,
+                    $timezone,
                 ),
             ];
         }, attempts: 3);

@@ -20,6 +20,7 @@ use Illuminate\Database\Eloquent\Relations\HasOne;
 
 #[Fillable([
     'doctor_slot_id',
+    'booked_by_user_id',
     'booked_for',
     'attendee_name',
     'attendee_relationship',
@@ -73,11 +74,13 @@ class Appointment extends Model
     #[Scope]
     protected function visibleTo(Builder $query, User $viewer): void
     {
+        $query->join('doctor_slots', 'doctor_slots.id', '=', 'appointments.doctor_slot_id')->select('appointments.*');
+
         match ($viewer->role) {
             UserRole::Patient => $query->where('appointments.patient_id', $viewer->getKey()),
-            UserRole::Doctor => $query->whereHas('slot', static fn (Builder $slots): Builder =>
-                $slots->where('doctor_id', $viewer->getKey())),
+            UserRole::Doctor => $query->where('doctor_slots.doctor_id', $viewer->getKey()),
             UserRole::Receptionist => $query->assignedToReceptionist($viewer),
+            default => $query->whereKey([]),
         };
     }
 

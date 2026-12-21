@@ -19,4 +19,13 @@ class UserPolicy
         return $user->role === UserRole::Patient
             || ($user->role === UserRole::Receptionist && $doctor->receptionists()->whereKey($user->getKey())->exists());
     }
+
+    public function managePatients(User $user, User $doctor): bool
+    {
+        return $doctor->role === UserRole::Doctor && match ($user->role) {
+            UserRole::Doctor => $user->is($doctor),
+            UserRole::Receptionist => $doctor->receptionists()->whereKey($user->getKey())->exists(),
+            default => false,
+        };
+    }
 }

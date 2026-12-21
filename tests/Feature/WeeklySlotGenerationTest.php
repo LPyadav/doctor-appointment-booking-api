@@ -143,6 +143,7 @@ class WeeklySlotGenerationTest extends TestCase
         self::assertSame([$first->getKey(), $last->getKey()], $this->publishedSlots($schedule)->modelKeys());
         self::assertNotNull($booked->refresh()->withdrawn_at);
         self::assertNotNull($removed->refresh()->withdrawn_at);
+        $this->assertDatabaseHas('notifications', ['type' => 'appointment-slot-withdrawn', 'notifiable_id' => $patient->id]);
         $this->assertDatabaseHas('slot_reservations', [
             'appointment_id' => $appointmentId,
             'doctor_slot_id' => $booked->getKey(),

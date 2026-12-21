@@ -19,6 +19,6 @@ class RecordAppointmentAttendanceRequest extends FormRequest
     /** @return array<string, list<string>> */
     public function rules(): array
     {
-        return ['status' => ['required', 'in:completed,no_show']];
+        return ['status' => ['required', 'in:scheduled,completed,no_show']];
     }
 }
