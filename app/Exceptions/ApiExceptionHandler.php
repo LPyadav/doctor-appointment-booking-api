@@ -4,10 +4,13 @@ declare(strict_types=1);
 
 namespace App\Exceptions;
 
+use App\Http\Responses\ApiResponse;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Http\Request;
+use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
+use Throwable;
 
 final class ApiExceptionHandler
 {
@@ -15,6 +18,13 @@ final class ApiExceptionHandler
     {
         $exceptions->shouldRenderJsonWhen(
             static fn (Request $request): bool => $request->is('api', 'api/*') || $request->expectsJson(),
+        );
+
+        $exceptions->respond(
+            static fn (Response $response, Throwable $exception, Request $request): Response =>
+                $request->is('api', 'api/*') && $response->getStatusCode() >= 400
+                    ? app(ApiResponse::class)->problem($response)
+                    : $response,
         );
 
         $exceptions->map(

@@ -25,6 +25,7 @@ class AuthTokenTest extends TestCase
             'email' => $email,
             'password' => 'appointment-demo-password',
         ])->assertOk()
+            ->assertHeader('Content-Type', 'application/json')
             ->assertJsonPath('data.token_type', 'Bearer')
             ->assertExactJsonStructure(['data' => ['token', 'token_type', 'expires_at']]);
 
@@ -52,11 +53,19 @@ class AuthTokenTest extends TestCase
     public function test_invalid_credentials_return_the_same_json_error_without_an_accept_header(): void
     {
         $user = User::factory()->create();
+        $detail = 'Invalid email or password.';
 
         foreach ([$user->email, 'unknown@appointments.test'] as $email) {
             $this->post('/api/login', ['email' => $email, 'password' => 'incorrect'])
                 ->assertUnauthorized()
-                ->assertExactJson(['message' => 'Invalid email or password.']);
+                ->assertHeader('Content-Type', 'application/problem+json')
+                ->assertExactJson([
+                    'type' => 'about:blank',
+                    'title' => 'Unauthorized',
+                    'status' => 401,
+                    'detail' => $detail,
+                    'message' => $detail,
+                ]);
         }
 
         $this->assertDatabaseCount('personal_access_tokens', 0);
@@ -66,7 +75,9 @@ class AuthTokenTest extends TestCase
     {
         $this->postJson('/api/login', ['email' => 'not-an-email'])
             ->assertUnprocessable()
-            ->assertExactJsonStructure(['message', 'errors' => ['email', 'password']])
+            ->assertHeader('Content-Type', 'application/problem+json')
+            ->assertJsonPath('status', 422)
+            ->assertExactJsonStructure(['type', 'title', 'status', 'detail', 'message', 'errors' => ['email', 'password']])
             ->assertJsonValidationErrors(['email', 'password']);
 
         $this->assertDatabaseCount('personal_access_tokens', 0);
@@ -80,6 +91,8 @@ class AuthTokenTest extends TestCase
 
         $this->postJson('/api/login')
             ->assertTooManyRequests()
+            ->assertHeader('Content-Type', 'application/problem+json')
+            ->assertJsonPath('status', 429)
             ->assertHeader('Retry-After');
     }
 

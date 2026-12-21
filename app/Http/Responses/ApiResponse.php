@@ -8,6 +8,7 @@ use Illuminate\Contracts\Routing\ResponseFactory;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Resources\Json\JsonResource;
 use Illuminate\Http\Response;
+use Symfony\Component\HttpFoundation\Response as HttpResponse;
 
 final class ApiResponse
 {
@@ -30,6 +31,37 @@ final class ApiResponse
         }
 
         return $response->withHeaders($headers);
+    }
+
+    public function problem(HttpResponse $response): JsonResponse
+    {
+        $status = $response->getStatusCode();
+        $title = HttpResponse::$statusTexts[$status] ?? 'Request Failed';
+        $original = $response->isClientError() && $response instanceof JsonResponse
+            ? $response->getData(true)
+            : [];
+        $message = $original['message'] ?? null;
+        $defaultDetail = $status === HttpResponse::HTTP_INTERNAL_SERVER_ERROR ? 'Server Error' : $title;
+        $detail = is_string($message) && trim($message) !== '' ? $message : $defaultDetail;
+
+        $data = [
+            'type' => 'about:blank',
+            'title' => $title,
+            'status' => $status,
+            'detail' => $detail,
+            'message' => $detail,
+        ];
+
+        if (is_array($original['errors'] ?? null)) {
+            $data['errors'] = $original['errors'];
+        }
+
+        $problem = $this->responseFactory->json($data, $status);
+        $problem->headers = clone $response->headers;
+        $problem->headers->set('Content-Type', 'application/problem+json');
+        $problem->headers->remove('Content-Length');
+
+        return $problem;
     }
 
     public function noContent(): Response

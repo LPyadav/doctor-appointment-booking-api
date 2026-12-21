@@ -88,11 +88,17 @@ class AppointmentBookingTest extends TestCase
 
         Auth::forgetGuards();
 
+        $detail = 'This slot is no longer available. Refresh the available slots and try again.';
         $this->withToken($patient->createToken('booking')->plainTextToken)
             ->postJson(self::URL, ['doctor_slot_id' => $original->getKey()])
             ->assertConflict()
+            ->assertHeader('Content-Type', 'application/problem+json')
             ->assertExactJson([
-                'message' => 'This slot is no longer available. Refresh the available slots and try again.',
+                'type' => 'about:blank',
+                'title' => 'Conflict',
+                'status' => 409,
+                'detail' => $detail,
+                'message' => $detail,
             ]);
 
         $this->assertDatabaseCount('appointments', 0);

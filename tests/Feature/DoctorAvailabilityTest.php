@@ -272,10 +272,17 @@ class DoctorAvailabilityTest extends TestCase
             ]);
         }
 
+        $detail = 'The existing schedule spans multiple windows or dates.';
         $this->withToken($doctor->createToken('schedule')->plainTextToken)
             ->putJson(self::URL, $this->window())
             ->assertConflict()
-            ->assertExactJson(['message' => 'The existing schedule spans multiple windows or dates.']);
+            ->assertExactJson([
+                'type' => 'about:blank',
+                'title' => 'Conflict',
+                'status' => 409,
+                'detail' => $detail,
+                'message' => $detail,
+            ]);
 
         $this->assertDatabaseCount('doctor_availabilities', 2);
         $this->assertDatabaseCount('doctor_slots', 0);
