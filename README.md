@@ -213,7 +213,7 @@ $slotsAfterCancel | Format-Table id, starts_at -AutoSize
 | `GET /api/appointments/{appointment}` | Appointment owner, treating doctor, or assigned receptionist | `200` with the booking details |
 | `POST /api/appointments` | Patient or assigned receptionist | `201` with the booking reference, booking type, and attendee details when applicable |
 | `POST /api/appointments/{appointment}/reschedule` | Appointment owner or assigned receptionist | `200` with the existing booking reference and the slot from `target_slot_id` |
-| `POST /api/appointments/{appointment}/cancel` | Appointment owner, treating doctor, or assigned receptionist | `200` with the cancellation time and saved `reason` |
+| `POST /api/appointments/{appointment}/cancel` | Appointment owner, treating doctor, or assigned receptionist | `200` with `cancelled_at` and `cancellation_reason`. Send `reason` in the request body. |
 | `PATCH /api/appointments/{appointment}/attendance` | Treating doctor or assigned receptionist | `200` after recording `completed` or `no_show`, or resetting to `scheduled` after the appointment ends |
 
 Filter appointment lists with `doctor_id`, `status`, `starts_from` (inclusive), and `starts_before` (exclusive). A plain date such as `2030-01-06` starts at midnight UTC. Use an ISO 8601 timestamp with an offset, such as `2030-01-06T09:00:00+05:30`, for a specific time. Use `sort=starts_at` or `sort=-starts_at` and `per_page=1` to `100` (default 50).
