@@ -220,7 +220,7 @@ Filter appointment lists with `doctor_id`, `status`, `starts_from` (inclusive), 
 
 ### Response format
 
-Successful JSON responses wrap the result in `data`. Paginated lists also include `links` and `meta`. A `204 No Content` response has an empty body.
+Successful JSON responses include `status`, `message`, and `data`. The numeric `status` matches the HTTP status. For example, a new booking returns `201` with the message `Appointment booked.`. Paginated lists also include `links` and `meta`. A `204 No Content` response has an empty body.
 
 API errors use `application/problem+json` and follow [RFC 9457 Problem Details](https://www.rfc-editor.org/rfc/rfc9457.html). The `status` field matches the HTTP status. `detail` describes the error and `message` mirrors it for existing clients. Validation failures also include an `errors` map keyed by field name.
 

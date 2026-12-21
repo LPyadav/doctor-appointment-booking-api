@@ -26,19 +26,25 @@ class AuthTokenTest extends TestCase
             'password' => 'appointment-demo-password',
         ])->assertOk()
             ->assertHeader('Content-Type', 'application/json')
+            ->assertJsonPath('status', 200)
+            ->assertJsonPath('message', 'Signed in.')
             ->assertJsonPath('data.token_type', 'Bearer')
-            ->assertExactJsonStructure(['data' => ['token', 'token_type', 'expires_at']]);
+            ->assertExactJsonStructure(['status', 'message', 'data' => ['token', 'token_type', 'expires_at']]);
 
         self::assertStringContainsString('no-store', $login->headers->get('Cache-Control', ''));
 
         $this->getJson('/api/me', ['Authorization' => 'Bearer '.$login->json('data.token')])
             ->assertOk()
-            ->assertExactJson(['data' => [
-                'id' => $user->getKey(),
-                'name' => $user->name,
-                'email' => $email,
-                'role' => $role->value,
-            ]]);
+            ->assertExactJson([
+                'status' => 200,
+                'message' => 'OK',
+                'data' => [
+                    'id' => $user->getKey(),
+                    'name' => $user->name,
+                    'email' => $email,
+                    'role' => $role->value,
+                ],
+            ]);
     }
 
     /** @return array<string, array{string, UserRole}> */

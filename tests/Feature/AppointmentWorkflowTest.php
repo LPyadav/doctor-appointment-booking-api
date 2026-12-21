@@ -44,6 +44,8 @@ class AppointmentWorkflowTest extends TestCase
 
         $booking = $this->postJson('/api/appointments', ['doctor_slot_id' => $originalSlotId])
             ->assertCreated()
+            ->assertJsonPath('status', 201)
+            ->assertJsonPath('message', 'Appointment booked.')
             ->assertJsonPath('data.doctor_slot_id', $originalSlotId);
         $appointmentId = $booking->json('data.id');
         $reference = $booking->json('data.booking_reference');
@@ -67,6 +69,8 @@ class AppointmentWorkflowTest extends TestCase
 
         $this->postJson("/api/appointments/{$appointmentId}/reschedule", ['target_slot_id' => $targetSlotId])
             ->assertOk()
+            ->assertJsonPath('status', 200)
+            ->assertJsonPath('message', 'Appointment rescheduled.')
             ->assertJsonPath('data.id', $appointmentId)
             ->assertJsonPath('data.booking_reference', $reference)
             ->assertJsonPath('data.doctor_slot_id', $targetSlotId);
@@ -75,6 +79,8 @@ class AppointmentWorkflowTest extends TestCase
 
         $this->postJson("/api/appointments/{$appointmentId}/cancel", ['reason' => 'Plans changed.'])
             ->assertOk()
+            ->assertJsonPath('status', 200)
+            ->assertJsonPath('message', 'Appointment cancelled.')
             ->assertJsonPath('data.booking_reference', $reference)
             ->assertJsonPath('data.status', 'cancelled')
             ->assertJsonPath('data.cancellation_reason', 'Plans changed.');

@@ -56,7 +56,11 @@ class AppointmentController extends Controller
             $patientId === null ? null : (int) $patientId,
         );
 
-        return $this->responses->success(new AppointmentResource($appointment), status: Response::HTTP_CREATED);
+        return $this->responses->success(
+            new AppointmentResource($appointment),
+            status: Response::HTTP_CREATED,
+            message: 'Appointment booked.',
+        );
     }
 
     public function cancel(CancelAppointmentRequest $request, Appointment $appointment): JsonResponse
@@ -65,7 +69,7 @@ class AppointmentController extends Controller
         $actor = $request->user();
         $cancelled = $this->appointments->cancel($actor, $appointment, $request->validated('reason'));
 
-        return $this->responses->success(new AppointmentResource($cancelled));
+        return $this->responses->success(new AppointmentResource($cancelled), message: 'Appointment cancelled.');
     }
 
     public function reschedule(RescheduleAppointmentRequest $request, Appointment $appointment): JsonResponse
@@ -74,7 +78,7 @@ class AppointmentController extends Controller
         $actor = $request->user();
         $rescheduled = $this->appointments->reschedule($actor, $appointment, (int) $request->validated('target_slot_id'));
 
-        return $this->responses->success(new AppointmentResource($rescheduled));
+        return $this->responses->success(new AppointmentResource($rescheduled), message: 'Appointment rescheduled.');
     }
 
     public function recordAttendance(RecordAppointmentAttendanceRequest $request, Appointment $appointment): JsonResponse
